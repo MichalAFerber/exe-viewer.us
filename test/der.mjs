@@ -53,10 +53,11 @@ export const fingerprint = (who) => hash("sha256", who.cert).toString("hex");
 
 const KEY = { rsa: "1.2.840.113549.1.1.1", ec: "1.2.840.10045.2.1", dsa: "1.2.840.10040.4.1" };
 // PKCS #7. `content` is what is signed; `attrs` signs it through a list of attributes, as
-// EXE files do; `unsigned` goes where the signature does not reach.
-export function pkcs7(who, h, content, { info = seq(oid("1.2.840.113549.1.7.1")), attrs = null, unsigned = null } = {}) {
+// EXE files do; `unsigned` goes where the signature does not reach, and so does `bag`, kept
+// among the certificates.
+export function pkcs7(who, h, content, { info = seq(oid("1.2.840.113549.1.7.1")), attrs = null, unsigned = null, bag = [] } = {}) {
   const list = attrs && [seq(oid("1.2.840.113549.1.9.3"), set(oid(attrs))), seq(oid("1.2.840.113549.1.9.4"), set(oct(hash(h, content))))];
   const sig = who.sign(h, list ? set(...list) : content);
   const signer = seq(int(1), seq(who.issuer, who.serial), alg(HASH[h]), ...(list ? [der(0xa0, ...list)] : []), alg(KEY[who.type]), oct(sig), ...(unsigned ? [der(0xa1, unsigned)] : []));
-  return seq(oid("1.2.840.113549.1.7.2"), der(0xa0, seq(int(1), set(alg(HASH[h])), info, der(0xa0, who.cert), set(signer))));
+  return seq(oid("1.2.840.113549.1.7.2"), der(0xa0, seq(int(1), set(alg(HASH[h])), info, der(0xa0, who.cert, ...bag), set(signer))));
 }

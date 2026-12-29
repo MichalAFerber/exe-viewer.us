@@ -53,10 +53,18 @@ page puts text from a file on the screen only as text, and the content security 
 Every size, count, and depth in a file is checked against a limit before it's used. A file that
 goes past one gets a sentence that says it can't be shown.
 
+A file can be built so that Windows reads it one way and a page like this another, to hide
+something. When a file is odd in a way like that, the page says it can't read it or couldn't check
+it. [`test/disagree.test.mjs`](test/disagree.test.mjs) holds the tricks we know of.
+
+The address keeps the name of the file you opened, after a `#`, where browsers don't send it to
+any server.
+
 ## What it can't tell you
 
 - A signature says who signed a file and that it's unchanged. It doesn't say what the program
   does.
+- Anyone can make a certificate with any name in it.
 - A browser can't ask Windows whether it trusts a certificate, or whether the certificate was
   canceled. The page says how to check on a PC.
 - Signatures that use SHA-384 or SHA-512 for the file itself, and Windows files signed through a

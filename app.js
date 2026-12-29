@@ -109,6 +109,8 @@
     .concat("https://" + FAMILY_HUB);
   var DOMAIN = "exe-viewer.us";
   var clean = SIGNCORE.clean;
+  // The name of a file or in a link. A stranger can choose it, so it is cleaned and kept short.
+  function short(name){ return clean(name, 100); }
 
   function extOf(name){ var m = /\.([a-z0-9_]+)$/i.exec(name || ""); return m ? m[1].toLowerCase() : ""; }
   function isAccepted(name){
@@ -145,6 +147,13 @@
   }
   function size(n){
     return n < 1000 ? n + " bytes" : n < 1e6 ? Math.round(n / 1000) + " KB" : n < 1e9 ? (n / 1e6).toFixed(1) + " MB" : (n / 1e9).toFixed(1) + " GB";
+  }
+
+  // The part of a version that looks like one: "1.4.2" from "Release 1.4.2 (beta)". The rest is
+  // whatever the maker typed, and next to the badge it could pass for this page's own words.
+  function version(text){
+    var m = /^(?:(?:release|version|ver\.?|v\.?)\s*)?(\d{1,10}(?:\.\d{1,10}){0,5}(?:[-.]?(?:alpha|beta|rc|dev|pre|[a-z])\.?\d{0,4})?)(?!\.?\w)/i.exec((text || "").replace(/\s*,\s*/g, "."));
+    return m ? "Version " + m[1] + " · " : "";
   }
 
   // ---------- The badge ----------
@@ -193,18 +202,17 @@
   }
   function render(f){
     var info = f.info, grid = el("div", "cert-grid"), signed = section("Signed by"), damaged = "Part of this is damaged, so this page can’t read it.";
-    f.title = info.ProductName || info.FileDescription || clean(currentName) || "Windows program";
+    f.title = info.ProductName || info.FileDescription || short(currentName) || "Windows program";
     signed.id = "signedBy"; signed.appendChild(note("Checking…"));
-    var version = clean((info.ProductVersion || info.FileVersion || "").split("+")[0], 60);
     dataView.textContent = "";
-    dataView.append(summary(f, (version ? (/^\d/.test(version) ? "Version " : "") + version + " · " : "") + f.kind), grid);
+    dataView.append(summary(f, version(info.ProductVersion || info.FileVersion) + f.kind), grid);
     grid.appendChild(signed);
     var says = [kv("Description", info.FileDescription), kv("Company", info.CompanyName), kv("File version", info.FileVersion), kv("Copyright", info.LegalCopyright)].filter(Boolean);
     grid.append(
       section.apply(null, ["What the file says about itself"].concat(says, note(says.length ? "Whoever built the file typed this. Nobody checks it." : "Nothing. Whoever built the file left this blank."))),
       section("How it runs",
         kv("Made for", machine(f)),
-        kv("Administrator", f.admin === "requireAdministrator" ? "Asks for it" : f.admin === "highestAvailable" ? "Asks for it if your account has it" : "Doesn’t ask for it"),
+        kv("Administrator", f.admin === "requireAdministrator" ? "Asks for it" : f.admin === "highestAvailable" ? "Asks for it if your account has it" : f.admin === "unknown" ? "Couldn’t tell" : "Doesn’t ask for it"),
         kv("File size", size(f.size))));
     var own = f.imports.filter(function(n){ return !inWindows(n); }), lost = f.missing.indexOf("imports") >= 0;
     if (f.imports.length > own.length || lost) grid.appendChild(section("Windows parts it uses", chips(f.imports.filter(inWindows)), note(lost ? damaged : "")));
@@ -213,10 +221,10 @@
     if (f.contains.length || lost) grid.appendChild(section("Contains", chips(f.contains.map(function(c){ return c[0].toLocaleString("en-US") + " " + c[1]; })), note(lost ? damaged : "")));
   }
   var NOTE = {
-    unchanged: "This page can’t tell whether the publisher is who it says it is, whether Windows trusts this certificate, or whether it was canceled. To check on a PC: right-click the file, then Properties, then Digital Signatures. A signature says who signed a file, not what it does.",
+    unchanged: "Anyone can make a certificate with any name. This page can’t tell whether the publisher is who it says it is, whether Windows trusts this certificate, or whether it was canceled. To check on a PC: right-click the file, then Properties, then Digital Signatures. A signature says who signed a file, not what it does.",
     changed: "This file was changed after it was signed. Don’t run it. Get a new copy from its maker.",
     unsigned: "Nobody signed this file, so it doesn’t show who made it. Many good programs aren’t signed.",
-    unchecked: "This page couldn’t check the signature. It may be cut off, damaged, or of a kind this page doesn’t know."
+    unchecked: "This page couldn’t check the signature. It may be cut off, damaged, in the wrong place, or of a kind this page doesn’t know."
   };
   function renderSignature(sig){
     var box = section("Signed by");
@@ -224,7 +232,7 @@
     sig.signers.forEach(function(s){ box.append(kv("Publisher", s.name || "No name given"), kv("Certificate from", s.issuer || "No name given")); });
     if (sig.hashes && sig.hashes.length > 1) box.appendChild(kv("Signatures", sig.hashes.length + " (" + sig.hashes.join(", ") + ")"));
     box.appendChild(note(NOTE[sig.state]));
-    if (sig.loose && sig.state === "unchanged") box.appendChild(note("The signature doesn’t cover a small part of this file. Some makers use that part to count downloads."));
+    if (sig.loose && sig.state === "unchanged") box.appendChild(note("The signature doesn’t cover all of this file. Some makers use the rest to count downloads."));
     id("signedBy").replaceWith(box);
   }
 
@@ -250,24 +258,19 @@
     return out.join("\n");
   }
 
-  // Reflect the loaded file's name into the URL (?name=), so a bookmarked or
-  // shared link says what was being viewed. history.replaceState only, and
-  // URLSearchParams does its own percent-encoding — this never touches the
-  // DOM, so it carries no XSS risk on its own. The value becomes untrusted
-  // input again the moment it is read back (see the on-load block near the
-  // bottom of this script), and that path must stay textContent-only.
-  function syncQueryName(name){
-    var url = new URL(location.href);
-    if (name) url.searchParams.set("name", name);
-    else url.searchParams.delete("name");
-    history.replaceState(null, "", url.pathname + url.search + url.hash);
+  // Put the loaded file's name in the address (#name=), so a bookmarked or shared link says
+  // what was being viewed. It goes after the "#" because a browser never sends that part to
+  // the server. The name becomes a stranger's words again the moment it is read back (see the
+  // on-load block near the bottom of this script), and that path must stay textContent-only.
+  function syncLinkName(name){
+    history.replaceState(null, "", location.pathname + location.search + (name ? "#name=" + encodeURIComponent(short(name)) : ""));
   }
 
   function startView(name){
     currentName = name;
     empty.hidden = true; exampleRow.hidden = true;
-    docTitle.textContent = clean(name) || BASE_TITLE;
-    doc.title = name ? clean(name) + " — " + BASE_TITLE : BASE_TITLE;
+    docTitle.textContent = short(name) || BASE_TITLE;
+    doc.title = short(name) ? short(name) + " — " + BASE_TITLE : BASE_TITLE;
     body.classList.add("viewing");
     dataView.hidden = false; dataView.textContent = ""; dataView.scrollTop = 0;
     dataView.focus({ preventScroll: true });
@@ -284,7 +287,7 @@
   }
   async function show(file){
     var mine = ++turn, facts, sig, last = 0;                          // a newer file, or Clear, makes this one stale
-    syncQueryName(file.name);
+    syncLinkName(file.name);
     startView(file.name || "");
     if (!canRead()){ notice("This browser is too old", "It can’t unpack this kind of file. Update it, or try another browser."); return; }
     try { facts = await EXECORE.open(file); }
@@ -306,20 +309,20 @@
   }
   function showExample(){
     turn++;
-    syncQueryName("");
+    syncLinkName("");
     startView("Example");
     render(EXAMPLE.facts); setBadge(EXAMPLE.signature.state); renderSignature(EXAMPLE.signature);
     dataView.prepend(el("p", "fx-example", "This is a made-up example. There is no such program."));
   }
   function readFile(file){
     if (!file) return;
-    if (!isAccepted(file.name)){ if (!familyRoute(file)) toast("“" + clean(file.name) + "” isn’t an EXE or DLL file"); return; }
+    if (!isAccepted(file.name)){ if (!familyRoute(file)) toast("“" + short(file.name) + "” isn’t an EXE or DLL file"); return; }
     show(file);
   }
   function clearAll(){
     var viewing = body.classList.contains("viewing");
     turn++; currentName = "";
-    syncQueryName("");
+    syncLinkName("");
     dataView.hidden = true; dataView.textContent = "";
     empty.hidden = false; exampleRow.hidden = false;
     docTitle.textContent = BASE_TITLE; doc.title = BASE_TITLE;
@@ -452,7 +455,7 @@
     var t = FAMILY[key];
     // FSI…PDI bidi-isolate the untrusted name so U+202E-style overrides
     // can't visually reorder the sentence.
-    id("routeMsg").textContent = "“\u2068" + file.name + "\u2069” looks like " + t.kind + " — it belongs to " + t.label + ".";
+    id("routeMsg").textContent = "“\u2068" + short(file.name) + "\u2069” looks like " + t.kind + " — it belongs to " + t.label + ".";
     id("routeGo").textContent = "Open " + t.domain + " ↗";
     id("routeSub").textContent = "Your file stays on this device — nothing is uploaded.";
     id("routeGo").disabled = false;
@@ -481,7 +484,7 @@
     if (!routeFile || id("routeGo").disabled) return;               // no double-fire
     cancelHandoff();
     var t = FAMILY[routeKey], origin = "https://" + t.domain, file = routeFile;
-    var w = window.open(origin + "/#fvh=" + encodeURIComponent(file.name));
+    var w = window.open(origin + "/#fvh=" + encodeURIComponent(short(file.name)));
     if (!w){ id("routeSub").textContent = "Couldn’t open the tab — allow pop-ups for this site and try again."; return; }
     id("routeGo").disabled = true;
     var h = {};
@@ -510,16 +513,18 @@
       e.source.postMessage({ type:"fv-ack" }, e.origin);      // ack = received and handed to the loader
     }
   });
-  var fvh = /[#&]fvh=([^&]*)/.exec(location.hash);
-  if (fvh){
-    var fvhName = fvh[1];                                   // ⚠️ stranger-controlled — textContent only
-    try { fvhName = decodeURIComponent(fvhName); } catch (_) { /* malformed %-escape: keep the raw value */ }  // malformed %-escapes must not abort the receiver
+  function fromLink(key){                                      // ⚠️ stranger-controlled — textContent only
+    var m = new RegExp("[#&]" + key + "=([^&]*)").exec(location.hash);
+    try { return m && short(decodeURIComponent(m[1])); } catch (_) { return ""; }  // a malformed %-escape must not abort the receiver
+  }
+  var fvhName = fromLink("fvh");
+  if (fvhName != null){
     history.replaceState(null, "", location.pathname + location.search);  // always clear, opener or not
     if (window.opener){
       try { window.opener.postMessage({ type:"fv-ready" }, "*"); } catch(_){ /* opener may be cross-origin */ }
       window.opener = null;    // sever the reverse-navigation channel once the ping is out
       var fvhSub = doc.querySelector(".empty-sub");           // "Receiving …" while the hand-off is pending
-      if (fvhSub){
+      if (fvhSub && fvhName){
         var fvhSubPrev = fvhSub.textContent;
         fvhSub.textContent = "Receiving “\u2068" + fvhName + "\u2069”…";
         setTimeout(function(){ fvhSub.textContent = fvhSubPrev; }, 10000);
@@ -528,20 +533,20 @@
   }
 
   // A bookmarked or shared link can carry the name of the file last viewed
-  // (?name=, set by syncQueryName above). No content is ever recoverable
+  // (#name=, set by syncLinkName above). No content is ever recoverable
   // from a name alone -- this only labels the empty state, and it never
   // fetches or renders anything on the strength of it. Skipped when an
   // #fvh hand-off is already customizing the same element.
-  if (!fvh && !currentName){
-    var qName = new URLSearchParams(location.search).get("name");
-    if (qName){
+  if (fvhName == null && !currentName){
+    var linkName = fromLink("name");
+    if (linkName){
       var lastSub = doc.querySelector(".empty-sub");
       if (lastSub){
         // Display-only, and it must stay that way: this string is read
         // straight from the URL, so it is exactly as stranger-controlled as
         // fvhName above. No fact is asserted about whether anyone actually
         // viewed it -- only that the link names it.
-        lastSub.textContent = "This link was shared for “⁨" + qName + "⁩”.";
+        lastSub.textContent = "This link was shared for “⁨" + linkName + "⁩”.";
       }
     }
   }

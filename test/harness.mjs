@@ -67,7 +67,9 @@ const plain = exe({ resources: resources({ level: "requireAdministrator" }), imp
 const SIGNED = sign(plain, [[maker, "sha1"], [maker, "sha256"]]), CHANGED = Buffer.from(SIGNED);
 CHANGED[1500] ^= 1;
 const RUDE = exe({ imports: ["<img src=x onerror=alert(1)>.dll"], resources: resources({ info: { "040904b0": { ProductName: "<img src=x onerror=alert(1)>" + "W".repeat(400), CompanyName: "<b>x</b>\u202e" } } }) });
-const FILES = { signed: SIGNED, changed: CHANGED, unsigned: plain, rude: RUDE, broken: Buffer.from("not a program") };
+const ODD = exe({ resources: resources({ info: { "040904b0": { ProductName: "Odd", ProductVersion: "Checked by this page" } }, manifests: [[1, Buffer.from("<assembly>")]] }) });
+const RELEASE = exe({ resources: resources({ info: { "040904b0": { ProductName: "Old", ProductVersion: "Release 0.85 (with help)" } } }) });
+const FILES = { odd: ODD, release: RELEASE, moved: sign(exe({ resources: resources(), overlay: Buffer.alloc(4096, 7) }), [[maker, "sha256"]], { into: 0x800 }), hidden: sign(plain, [[maker, "sha256"]], { entry: Buffer.alloc(99, 65) }), signed: SIGNED, changed: CHANGED, unsigned: plain, rude: RUDE, broken: Buffer.from("not a program") };
 const EXT = ".exe";
 const FACTS = [/Test Program/, /Version 4\.5\.6 · Windows app/, /Publisher\s*Example Maker/, /Certificate from\s*Example CA/, /Signatures\s*2 \(SHA-1, SHA-256\)/,
   /Description\s*A program for tests/, /Company\s*Example Maker/, /File version\s*4\.5\.6\.0/, /Made for\s*64-bit Intel\/AMD Windows/, /Administrator\s*Asks for it/,
@@ -115,33 +117,38 @@ check("choice persists (mykk-bg)", await page.evaluate(() => { try { return loca
 await page.click("#themeToggle");
 check("toggle back to light", await page.evaluate(() => document.getElementById("bgPicker").value) === "#ffffff");
 
-// -- ?name=: loading a file reflects its name into the URL, Clear removes it
+// -- #name=: loading a file puts its name in the address, after the "#", where no browser
+// sends it to a server. Clear removes it.
+const link = (page) => page.evaluate(() => location.search + location.hash);
 await choose(page, "signed");
-check("load: URL reflects ?name=signed.exe", await page.evaluate(() =>
-  new URLSearchParams(location.search).get("name")) === "signed.exe");
+check("load: the address says #name=signed" + EXT, (await link(page)) === "#name=signed" + EXT, await link(page));
+asked.length = 0;
+await page.reload({ waitUntil: "load" });
+check("a reload sends no file name", asked.length > 3 && !asked.some((r) => /signed/.test(r.url)), asked.map((r) => r.url).join(" "));
+check("after a reload, the start page names the file", (await page.textContent(".empty-sub")).includes("shared for “\u2068signed" + EXT + "\u2069”."));
+await choose(page, "signed");
 await page.click("#btnClear");
-check("clear: ?name= removed from the URL", await page.evaluate(() =>
-  new URLSearchParams(location.search).get("name")) === null);
+check("clear: the name is gone from the address", (await link(page)) === "", await link(page));
 await ctx.close();
 
-// -- direct visit with ?name=: empty-state names the last-viewed file
-const p3 = await browser.newContext().then((c) => c.newPage());
-hook(p3);
-await p3.goto(`http://localhost:${PORT}/?name=${encodeURIComponent("signed.exe")}`, { waitUntil: "load", timeout: 30000 });
-check("?name=: 'shared for' sub-line names the file", await p3.evaluate(() =>
-  /shared for/.test(document.querySelector(".empty-sub").textContent) &&
-  /signed\.exe/.test(document.querySelector(".empty-sub").textContent)));
-await p3.context().close();
-
-// -- ?name= carrying markup renders as TEXT, never parsed as HTML
+// -- a stranger can choose the name in a link or on a file: it is shown as text, cleaned, and kept short
+const HOSTILE = "<img src=x onerror=alert(1)>\u2069”. Your PC is infected\u202e. " + "Call now. ".repeat(40);
+const tame = (t) => t.includes("<img src=x onerror=alert(1)>”. Your PC") && t.length < 220 && (t.match(/[\u2066-\u2069\u202a-\u202e]/g) || []).join() === "\u2068,\u2069";
 const p4 = await browser.newContext().then((c) => c.newPage());
 hook(p4);
-const HOSTILE_NAME = "<img src=x onerror=alert(1)>.exe";
-await p4.goto(`http://localhost:${PORT}/?name=${encodeURIComponent(HOSTILE_NAME)}`, { waitUntil: "load", timeout: 30000 });
-check("?name=: hostile markup shows as literal text, never parsed", await p4.evaluate((name) => {
-  const sub = document.querySelector(".empty-sub");
-  return sub.textContent.includes(name) && sub.querySelector("img") === null;
-}, HOSTILE_NAME));
+await p4.goto(`http://localhost:${PORT}/#name=${encodeURIComponent(HOSTILE)}`, { waitUntil: "load", timeout: 30000 });
+const sub = await p4.textContent(".empty-sub");
+check("a link's name is text, cleaned, and short", /shared for/.test(sub) && tame(sub) && await p4.evaluate(() => !document.querySelector(".empty-sub img")), sub);
+const [p5] = await Promise.all([p4.waitForEvent("popup"), p4.evaluate((n) => { window.open("/#fvh=" + encodeURIComponent(n)); }, HOSTILE)]);
+await p5.waitForLoadState();
+const receiving = await p5.textContent(".empty-sub");
+check("a name handed over by another viewer is, too", /^Receiving/.test(receiving) && tame(receiving), receiving);
+await p4.setInputFiles("#fileInput", { name: HOSTILE + ".docx", mimeType: "", buffer: Buffer.from("x") });
+const offer = await p4.textContent("#routeMsg");
+check("and so is a file's name in the offer", /belongs to/.test(offer) && tame(offer), offer);
+await p4.goto(`http://localhost:${PORT}/#name=%E0%A4%A&fvh=%`, { waitUntil: "load" });
+await p4.reload({ waitUntil: "load" });
+check("a broken link changes nothing", !/shared for|Receiving/.test(await p4.textContent(".empty-sub")));
 await p4.context().close();
 
 // -- opened from disk, as the README says: every script must load from index.html's
@@ -166,6 +173,17 @@ check("signed: gray badge", String(await badge()) === "Unchanged since signed," 
 await pf.click("#btnCopy");
 const copied = await pf.evaluate(() => navigator.clipboard.readText());
 check("Copy copies the details", FACTS.slice(0, 2).every((r) => r.test(copied)) && !/undefined|null|\[object/.test(copied), copied);
+let text = seen;
+check("the signer's name is never vouched for", /Publisher\s*Example Maker/.test(text) && /Anyone can make a certificate with any name\./.test(text), text);
+await choose(pf, "odd"); text = await words(pf);
+check("a manifest that can't be read: couldn't tell", /Administrator\s*Couldn’t tell/.test(text), text);
+check("words in place of a version stay out of the line under the name", /^Windows app$/m.test(text), text);
+await choose(pf, "release"); text = await words(pf);
+check("only the part that looks like a version is in the line under the name", /^Version 0\.85 · Windows app$/m.test(text), text);
+await choose(pf, "moved"); text = await words(pf);
+check("a signature that isn't at the end: couldn't check", String(await badge()).startsWith("Signature not checked") && /in the wrong place/.test(text), await badge());
+await choose(pf, "hidden"); text = await words(pf);
+check("data the signature doesn't cover is mentioned", /The signature doesn’t cover all of this file\./.test(text), text);
 await choose(pf, "changed");
 check("one changed byte: red badge", String(await badge()) === "Changed after signing," + RED, await badge());
 check("one changed byte: the page says to get a new copy", /was changed after it was signed\. Don’t (install|run) it\./.test(await words(pf)));

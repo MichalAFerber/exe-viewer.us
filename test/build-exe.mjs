@@ -86,25 +86,28 @@ export function exe({ bits = 64, machine = bits === 64 ? 0x8664 : 0x14c, dll = f
 // ---------- Signing ----------
 const places = (b) => { const pe = b.readUInt32LE(60), op = pe + 24; return { checksum: op + 64, entry: op + (b.readUInt16LE(op) === 0x20b ? 112 : 96) + 32 }; };
 const INDIRECT = "1.3.6.1.4.1.311.2.1.4";
-function envelope(b, who, h, unsigned) {
+function envelope(b, who, h, unsigned, bag) {
   const { checksum, entry } = places(b), sum = hash(h, cat(b.subarray(0, checksum), b.subarray(checksum + 4, entry), b.subarray(entry + 8)));
   const says = cat(seq(oid("1.3.6.1.4.1.311.2.1.15"), seq(der(3, [0]), der(0xa0, der(0xa2, der(0x80))))), seq(alg(HASH[h]), oct(sum)));
-  return pkcs7(who, h, says, { info: seq(oid(INDIRECT), der(0xa0, seq(says))), attrs: INDIRECT, unsigned });
+  return pkcs7(who, h, says, { info: seq(oid(INDIRECT), der(0xa0, seq(says))), attrs: INDIRECT, unsigned, bag });
 }
 // `list` is [[who, hash name]]: the first signs, and each later one sits inside it. `extra` is
-// data hidden after the signature, where signing doesn't look.
-export function sign(program, list, { extra = Buffer.alloc(0) } = {}) {
+// data hidden after the signature, where signing doesn't look. So are `entry`, a second entry
+// in the table, `beside`, unsigned data in the signature, and `bag`, data among the certificates.
+// `into` moves the table to that place in the program, and what followed it comes after.
+export function sign(program, list, { extra = Buffer.alloc(0), entry, beside = [], bag, into } = {}) {
   const b = pad(program, 8), rest = list.slice(1).map(([who, h]) => envelope(b, who, h));
-  const p7 = pad(cat(envelope(b, ...list[0], rest.length ? seq(oid("1.3.6.1.4.1.311.2.4.1"), set(...rest)) : null), extra), 8);
-  const out = cat(b, u32(p7.length + 8), u16(0x200, 2), p7);
-  u32(b.length, p7.length + 8).copy(out, places(b).entry);
+  const p7 = pad(cat(envelope(b, ...list[0], rest.length || beside.length ? cat(...(rest.length ? [seq(oid("1.3.6.1.4.1.311.2.4.1"), set(...rest))] : []), ...beside) : null, bag), extra), 8);
+  const table = cat(u32(p7.length + 8), u16(0x200, 2), p7, entry ? cat(u32(entry.length + 8), u16(0x200, 1), entry) : ""), at = into ?? b.length;
+  const out = cat(b.subarray(0, at), table, b.subarray(at));
+  u32(at, table.length).copy(out, places(b).entry);
   return out;
 }
 
 export const INFO = { ProductName: "Test Program", ProductVersion: "4.5.6", FileDescription: "A program for tests", CompanyName: "Example Maker", FileVersion: "4.5.6.0", LegalCopyright: "© 2026 Example Maker" };
-export function resources({ info = { "040904b0": INFO }, level = "asInvoker" } = {}) {
+export function resources({ info = { "040904b0": INFO }, level = "asInvoker", manifests = [[1, asks(level)]] } = {}) {
   const small = square(16, [200, 0, 0]), big = square(32, [29, 78, 216]);
-  return { 3: [[1, small], [2, big]], 5: [[101, Buffer.alloc(24)]], 14: [[1, iconGroup([[1, 16, small], [2, 32, big]])]], 16: [[1, version(info)]], 24: [[1, asks(level)]] };
+  return { 3: [[1, small], [2, big]], 5: [[101, Buffer.alloc(24)]], 14: [[1, iconGroup([[1, 16, small], [2, 32, big]])]], 16: [[1, version(info)]], 24: manifests };
 }
 
 // `node test/build-exe.mjs` rewrites the one file page-view.mjs needs on disk. It holds the

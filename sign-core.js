@@ -26,12 +26,14 @@
 
   // Text from a file, made fit to show: no control characters, nothing that reverses the
   // reading order (U+202E and its kin make "gpj.exe" look like "exe.jpg"), and not endless.
+  // A name made only of blanks, some of which don't count as spaces, comes back empty.
   function clean(s, max){
     s = String(s == null ? "" : s)
       .replace(/[\t\r\n\u2028\u2029]+/g, " ")
       // eslint-disable-next-line no-control-regex
       .replace(/[\u0000-\u001f\u007f-\u009f\u061c\u200b\u200e\u200f\u202a-\u202e\u2060-\u2069\ufeff]/g, "")
       .trim();
+    if (!/[^\s\p{Default_Ignorable_Code_Point}\u2800]/u.test(s)) return "";
     max = max || 300;
     return s.length > max ? s.slice(0, max).replace(/[\ud800-\udbff]$/, "") + "…" : s;
   }
@@ -196,13 +198,15 @@
     var sd = kids(kids(top[1])[0]);
     var certs = sd.find(function (n){ return n.tag === 0xa0; }), signers = sd[sd.length - 1];
     need(sd.length >= 4 && signers.tag === 0x31, "the signature is of an unknown kind");
-    return { content: kids(sd[2]), certs: certs ? kids(certs).filter(function (n){ return n.tag === 0x30; }).slice(0, 50).map(whole) : [], signers: kids(signers).slice(0, 10) };
+    certs = certs ? kids(certs) : []; signers = kids(signers);
+    need(certs.length <= 50 && signers.length <= 10, "the signature has too many parts");
+    return { content: kids(sd[2]), certs: certs.map(whole), signers: signers };
   }
   // `content` is what was signed. Returns { cert, ok, unsigned }: ok as in verify().
   async function signer(p7, node, content){
     var si = kids(node), who = kids(si[1]), cert = null, i;
     for (i = 0; i < p7.certs.length && !cert; i++){
-      var c = await certificate(p7.certs[i]);
+      try { var c = await certificate(p7.certs[i]); } catch (e){ continue; }   // not a certificate; the one that's needed may follow
       if (who[1] && same(c.serial, body(who[1])) && same(c.issuerRaw, whole(who[0]))) cert = c;
     }
     need(cert, "the signer's certificate is missing");
