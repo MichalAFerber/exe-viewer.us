@@ -55,7 +55,9 @@ goes past one gets a sentence that says it can't be shown.
 
 A file can be built so that Windows reads it one way and a page like this another, to hide
 something. So the page reads the sections and the resources only if they have the form that real
-build tools write, measured on 178 real programs, and says it can't read any other.
+build tools write, measured on 241 real programs, and says it can't read any other.
+Windows may also change a program while it loads it. If that would touch anything the page shows, the
+page says it couldn't tell.
 [`test/disagree.test.mjs`](test/disagree.test.mjs) holds the tricks we know of.
 
 The address keeps the name of the file you opened, after a `#`, where browsers don't send it to
@@ -70,9 +72,16 @@ a way to fool them.
   does.
 - Anyone can make a certificate with any name in it. If the certificate it was made with is in the
   file too, the page checks the one against the other, and a name typed over later shows as
-  changed. If it isn't there, the page can't tell.
+  changed. If it isn't there, the page says that it couldn't check the name.
 - A browser can't ask Windows whether it trusts a certificate, or whether the certificate was
   canceled. The page says how to check on a PC.
+- A program for ARM PCs that works with Intel/AMD code (ARM64EC) says in its header that it's for
+  Intel/AMD. The page calls it a kind of PC it doesn't know. One that says ARM
+  shows as ARM.
+- One file of Microsoft's own, `System.Numerics.Vectors.dll` from the WebView2 package, holds two
+  different version blocks under one number and language. The page can't tell which one Windows uses.
+- What Windows does was judged from its documentation and from other programs that read these files,
+  not on a Windows PC.
 - Signatures that use SHA-384 or SHA-512 for the file itself, and Windows files signed through a
   separate catalog, can't be checked here. The first says so, and the second shows as not signed.
 

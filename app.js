@@ -233,6 +233,7 @@
     sig.signers.forEach(function(s){ box.append(kv("Publisher", s.name || "No name given"), kv("Certificate from", s.issuer || "No name given")); });
     if (sig.hashes && sig.hashes.length > 1) box.appendChild(kv("Signatures", sig.hashes.length + " (" + sig.hashes.join(", ") + ")"));
     box.appendChild(note(NOTE[sig.state]));
+    if (sig.alone && sig.state === "unchanged") box.appendChild(note("The file doesn’t include the certificate that vouches for this name, so this page couldn’t check the name."));
     if (sig.loose && sig.state === "unchanged") box.appendChild(note("The signature doesn’t cover all of this file. Some makers use the rest to count downloads."));
     id("signedBy").replaceWith(box);
   }

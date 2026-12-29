@@ -15,7 +15,7 @@ const check = async (b) => EXECORE.signature(await open(b), () => {});
 const who = person("Example Maker", { issuer: "Example CA" }), one = [[who, "sha256"]];
 const program = exe({ resources: resources() });
 const admin = async (...manifests) => (await open(exe({ resources: resources({ manifests: manifests.map((m, i) => Array.isArray(m) ? m : [i + 1, Buffer.from(m)]) }) }))).admin;
-const wrap = (inside) => `<assembly xmlns="urn:schemas-microsoft-com:asm.v1"><trustInfo>${inside}</trustInfo></assembly>`;
+const wrap = (inside) => `<assembly xmlns="urn:schemas-microsoft-com:asm.v1"><trustInfo><security><requestedPrivileges>${inside}</requestedPrivileges></security></trustInfo></assembly>`;
 const level = (x) => `<requestedExecutionLevel level="${x}"/>`, ADMIN = "requireAdministrator";
 
 test("a signature table that isn't the last thing in the file", async () => {
@@ -34,7 +34,7 @@ test("administrator: a manifest that isn't plain, simple text", async () => {
   const real = wrap(level(ADMIN));
   for (const [what, m] of [["a comment", wrap(`<!-- ${level("asInvoker")} -->${level(ADMIN)}`)], ["a data block", wrap(`<x><![CDATA[${level("asInvoker")}]]></x>${level(ADMIN)}`)], ["an instruction", wrap(`<?x ${level("asInvoker")}?>${level(ADMIN)}`)],
     ["a letter as a number", wrap(level("require&#65;dministrator"))], ["and in hex", wrap(level("&#x72;equireAdministrator"))], ["a sign in quotes", wrap(`<requestedExecutionLevel a="/>" level='${ADMIN}'/>`)],
-    ["a prefix", wrap(`<v3:requestedExecutionLevel level = "${ADMIN}" ></v3:requestedExecutionLevel>`)], ["UTF-16", Buffer.from("\ufeff" + real, "utf16le")], ["UTF-16 with no mark", Buffer.from(real, "utf16le")],
+    ["a prefix", wrap(`<v3:requestedExecutionLevel xmlns:v3="urn:schemas-microsoft-com:asm.v3" level = "${ADMIN}" ></v3:requestedExecutionLevel>`)], ["UTF-16", Buffer.from("\ufeff" + real, "utf16le")], ["UTF-16 with no mark", Buffer.from(real, "utf16le")],
     ["UTF-16, the other way around", Buffer.from("\ufeff" + real, "utf16le").swap16()], ["a mark in front", "\ufeff" + real], ["a first line", `<?xml version="1.0" encoding="UTF-8"?>\r\n${real}\0\0`], ["other letters", wrap(level("REQUIREADMINISTRATOR"))]])
     assert.equal(await admin(m), ADMIN, what);
   assert.equal(await admin([1, asks(ADMIN)], [2, asks("asInvoker")]), ADMIN, "Windows uses number 1");
@@ -56,6 +56,61 @@ test("administrator: couldn't tell", async () => {
   b.writeUInt32LE(0x8fffffff, manifests + 20);
   const c = await open(b);
   assert.deepEqual([c.missing.includes("resources"), c.admin], [true, "unknown"]);
+});
+test("a program Windows changes while it loads it", async () => {
+  // sections: .text 0x1000, .idata 0x2000, .rsrc 0x3000, .reloc 0x4000
+  const facts = async (o) => { const a = await open(exe({ bits: 32, resources: resources({ level: ADMIN }), ...o })); return [a.admin, a.missing.join(), a.imports.length, a.info.ProductName || "", !!a.icon]; };
+  const good = [ADMIN, "", 2, "Test Program", true], gone = ["unknown", "imports,resources,version", 0, "", false], at = (n) => 0x3000 | n;
+  assert.deepEqual(await facts({}), good);
+  assert.deepEqual(await facts({ moves: [[0x1000, [at(4), at(8), 0, 0]]] }), good, "in its code, as in most programs");
+  const names = exe({ bits: 32 }), name = 0x2000 + names.indexOf("USER32.dll") - names.readUInt32LE(names.indexOf(".idata") + 20);
+  for (const [what, page, entry] of [["the header", 0, at(64)], ["the first row of files", 0x2000, at(12)], ["a file's name", 0x2000, at(name - 0x2000 + 2)], ["the byte in front of it, and three of it", 0x2000, at(name - 0x2001)],
+    ["the resources", 0x3000, at(0x100)], ["across two pages", 0x2000, 0xa000 | 0xffa], ["another kind of change", 0x3000, 0x1100]]) assert.deepEqual(await facts({ moves: [[0x1000, [at(4), 0]], [page, [entry, 0]]] }), gone, what);
+  for (const [what, moves] of [["a list cut short", Buffer.from([0, 16, 0, 0, 40, 0, 0, 0, 4, 48])], ["a block of no size", Buffer.alloc(12)], ["a page past the end", [[0xffffffff, [at(1), 0]]]]]) assert.deepEqual(await facts({ moves }), gone, what);
+  for (const home of [0, 0x80000000, 0xfffe0000]) assert.deepEqual(await facts({ home }), gone, "built for " + home);
+  assert.deepEqual(await facts({ home: 0x7fff0000 }), good);
+  assert.equal((await open(exe({ home: 0, resources: resources({ level: ADMIN }) }))).admin, ADMIN, "64-bit programs may be built for 0");
+  const late = await open(exe({ late: ["WS2_32.dll"], moves: [[0x3000, [at(4), 0]]] }));
+  assert.deepEqual(late.missing, ["imports", "resources", "version"], "a list of files loaded later");
+});
+test("administrator: the level counts only where Windows looks for it", async () => {
+  const deep = (names, space) => names.reduceRight((inner, n, i) => `<${n}${i ? "" : ` xmlns="${space}"`}>${inner}</${n}>`, level(ADMIN)), path = ["assembly", "trustInfo", "security", "requestedPrivileges"];
+  for (const v of ["v1", "v2", "v3"]) assert.equal(await admin(deep(path, "urn:schemas-microsoft-com:asm." + v)), ADMIN, v);
+  for (const [what, m] of [["no namespace", wrap(level(ADMIN)).replace(/ xmlns="[^"]+"/, "")], ["another namespace", wrap(`<x xmlns="urn:example:notes">${level(ADMIN)}</x>`)], ["an unknown version", deep(path, "urn:schemas-microsoft-com:asm.v4")],
+    ["a namespace in the wrong case", deep(path, "URN:schemas-microsoft-com:asm.v1")], ["too shallow", deep(path.slice(0, 3), "urn:schemas-microsoft-com:asm.v1")], ["too deep", deep([...path, "x"], "urn:schemas-microsoft-com:asm.v1")],
+    ["a wrong step", deep(["assembly", "trustInfo", "secureity", "requestedPrivileges"], "urn:schemas-microsoft-com:asm.v1")], ["a prefix nobody declared", wrap(`<v9:requestedExecutionLevel level="${ADMIN}"/>`)],
+    ["another namespace above it", deep(path, "urn:schemas-microsoft-com:asm.v1").replace("<security>", '<security xmlns="urn:example:notes">')], ["other letters", wrap(`<RequestedExecutionLevel level="${ADMIN}"/>`)]]) assert.equal(await admin(m), "unknown", what);
+});
+test("a file's name with a sign the page wouldn't show, or a row Windows stops at", async () => {
+  for (const c of ["\x81", "\x01", " ", "\x7f"]) assert.ok((await open(exe({ imports: ["KERNEL32" + c + ".dll", "USER32.dll"] }))).missing.includes("imports"), JSON.stringify(c));
+  assert.ok((await open(exe({ late: ["WS2\xad_32.dll"] }))).missing.includes("late"), "one loaded later");
+  const b = exe({ imports: ["KERNEL32.dll", "USER32.dll", "WS2_32.dll"] });
+  b.writeUInt32LE(0, b.readUInt32LE(b.indexOf(".idata") + 20) + 20 + 16);
+  const a = await open(b);
+  assert.deepEqual([a.imports, a.missing], [["KERNEL32.dll"], ["imports"]]);
+});
+test("the version text comes from one block, in one language", async () => {
+  const says = (n, more) => ({ ProductName: n, ...more }), named = async (...list) => { const a = await open(exe({ resources: { 16: [[1, ...list]] } })); return [a.info.ProductName, a.info.CompanyName, a.missing.join()]; };
+  assert.deepEqual(await named(version({ "040904b0": says("Real") }, [["StringFileInf0", says("Fake")]])), ["Real", "", ""], "a block Windows doesn't know, in front");
+  assert.deepEqual(await named(version({ "040904b0": says("Real") }, [["StringFileInfo", says("Real")]])), ["Real", "", ""], "Windows takes the first of two");
+  assert.deepEqual(await named(version({ "040704b0": says("Echt", { CompanyName: "Fake" }), "040904b0": says("Real") })), ["Real", "", ""], "no mix of two languages");
+  const [de, fr, en] = [["040704b0", "Echt"], ["040c04b0", "Vrai"], ["040904b0", "Real"]].map(([k, n]) => version({ [k]: says(n) }));
+  assert.deepEqual(await named([[1031, de], [1033, en], [1036, fr]]), ["Real", "", ""], "U.S. English");
+  assert.deepEqual(await named([[1031, de], [1036, fr]]), ["Echt", "", ""], "or else the first");
+  assert.deepEqual(await named([[0, en], [0, en]]), ["Real", "", ""], "the same thing twice");
+  assert.deepEqual((await named([[0, en], [0, de]]))[2], "version,resources", "two that differ, as in one of Microsoft's own files");
+});
+test("resources: only what is inside the size the header gives", async () => {
+  const full = exe({ resources: resources({ level: ADMIN }) }), size = full.readUInt32LE(full.indexOf(".rsrc") + 16), see = async (room) => { const a = await open(exe({ resources: resources({ level: ADMIN }), room })); return [a.admin, a.info.ProductName || ""]; };
+  assert.deepEqual(await see(size), [ADMIN, "Test Program"]);
+  for (const room of [0, 15, 16, 100, 600, size - 512]) assert.equal((await see(room))[0], "unknown", "of " + room);
+});
+test("a program for ARM PCs that says it's for Intel and AMD", async () => {
+  const set = (size, value) => { const b = Buffer.alloc(320); b.writeUInt32LE(size); b.writeBigUInt64LE(value, 200); return b; }, kind = async (o) => (await open(exe(o))).machine;
+  assert.equal(await kind({ settings: set(320, 0x40001000n) }), "");
+  assert.equal(await kind({ settings: set(320, 0n) }), "64-bit Intel/AMD");
+  assert.equal(await kind({ settings: set(148, 0x40001000n) }), "64-bit Intel/AMD", "settings too old to have that line");
+  assert.equal(await kind({ machine: 0xaa64, settings: set(320, 0x40001000n) }), "64-bit ARM", "one that says so itself");
 });
 test("a list of parts that never ends is not shown as complete", async () => {
   const b = exe({ imports: ["KERNEL32.dll", "own-part.dll"] }), at = b.readUInt32LE(b.indexOf(".idata") + 20);
@@ -142,6 +197,12 @@ test("a lot of data beside the signature is mentioned, wherever it is", async ()
     const s = await check(sign(program, one, o));
     assert.deepEqual([s.state, s.loose], ["unchanged", true], what);
   }
+});
+test("the note that nobody in the file vouches for the name", async () => {
+  const maker = person("Example CA"), ours = person("Example Maker", { issuer: maker }), see = async (who, bag) => { const s = await check(sign(program, [[who, "sha256"]], { bag })); return [s.state, s.alone]; };
+  assert.deepEqual(await see(ours, [maker.cert]), ["unchanged", false]);
+  assert.deepEqual(await see(ours), ["unchanged", true]);
+  assert.deepEqual(await see(person("Example CA")), ["unchanged", false], "one that vouches for itself");
 });
 test("a certificate whose own maker says it was changed", async () => {
   const ca = person("Example CA"), id = (x) => Buffer.from(x.padEnd(20, "."));

@@ -73,7 +73,8 @@ const silent = resources({ manifests: [] }), SETUP = exe({ bits: 32, resources: 
 const OVER = exe({ resources: resources() }); OVER.writeUInt32LE(16, OVER.indexOf(".rsrc") + 8);
 const FORGED = (() => { const ca = person("Example CA"), who = person("Example Maker", { issuer: ca }), cert = Buffer.from(who.cert); cert.write("Another Name!", cert.lastIndexOf("Example Maker")); return sign(plain, [[{ ...who, cert }, "sha256"]], { bag: [ca.cert] }); })();
 const LATE = exe({ late: ["own-part.dll"], row: 0 });
-const FILES = { setup: SETUP, silent: SILENT, over: OVER, forged: FORGED, late: LATE, odd: ODD, release: RELEASE, moved: sign(exe({ resources: resources(), overlay: Buffer.alloc(4096, 7) }), [[maker, "sha256"]], { into: 0x800 }), hidden: sign(plain, [[maker, "sha256"]], { entry: Buffer.alloc(99, 65) }), signed: SIGNED, changed: CHANGED, unsigned: plain, rude: RUDE, broken: Buffer.from("not a program") };
+const VOUCHED = (() => { const ca = person("Example CA"); return sign(plain, [[person("Example Maker", { issuer: ca }), "sha256"]], { bag: [ca.cert] }); })(), CHPE = Buffer.alloc(320); CHPE.writeUInt32LE(320); CHPE.writeUInt32LE(4096, 200);
+const FILES = { vouched: VOUCHED, chpe: exe({ settings: CHPE }), setup: SETUP, silent: SILENT, over: OVER, forged: FORGED, late: LATE, odd: ODD, release: RELEASE, moved: sign(exe({ resources: resources(), overlay: Buffer.alloc(4096, 7) }), [[maker, "sha256"]], { into: 0x800 }), hidden: sign(plain, [[maker, "sha256"]], { entry: Buffer.alloc(99, 65) }), signed: SIGNED, changed: CHANGED, unsigned: plain, rude: RUDE, broken: Buffer.from("not a program") };
 const EXT = ".exe";
 const FACTS = [/Test Program/, /Version 4\.5\.6 · Windows app/, /Publisher\s*Example Maker/, /Certificate from\s*Example CA/, /Signatures\s*2 \(SHA-1, SHA-256\)/,
   /Description\s*A program for tests/, /Company\s*Example Maker/, /File version\s*4\.5\.6\.0/, /Made for\s*64-bit Intel\/AMD Windows/, /Administrator\s*Asks for it/,
@@ -179,6 +180,11 @@ const copied = await pf.evaluate(() => navigator.clipboard.readText());
 check("Copy copies the details", FACTS.slice(0, 2).every((r) => r.test(copied)) && !/undefined|null|\[object/.test(copied), copied);
 let text = seen;
 check("the signer's name is never vouched for", /Publisher\s*Example Maker/.test(text) && /Anyone can make a certificate with any name\./.test(text), text);
+check("a name nobody in the file vouches for is noted", /The file doesn’t include the certificate that vouches for this name, so this page couldn’t check the name\./.test(text), text);
+await choose(pf, "vouched"); text = await words(pf);
+check("and not when someone does", String(await badge()) === "Unchanged since signed," + GRAY && !/vouches/.test(text), text);
+await choose(pf, "chpe"); text = await words(pf);
+check("a program for ARM PCs that says it's for Intel and AMD: an unknown kind", /Made for\s*A kind of PC this page doesn’t know/.test(text), text);
 await choose(pf, "odd"); text = await words(pf);
 check("a manifest that can't be read: couldn't tell", /Administrator\s*Couldn’t tell/.test(text), text);
 check("words in place of a version stay out of the line under the name", /^Windows app$/m.test(text), text);

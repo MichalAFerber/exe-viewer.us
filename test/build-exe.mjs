@@ -11,7 +11,8 @@ const wide = (s) => Buffer.from(s + "\0", "utf16le");
 
 // ---------- Resources ----------
 // A version block, as Windows stores it. `languages` is { "040904b0": { ProductName: "…" } }.
-export function version(languages) {
+// `before` puts blocks of other names in front: [[name, { ProductName: "…" }]].
+export function version(languages, before = []) {
   const block = (key, value, kids = [], text = 1, units = value.length) => {
     let b = pad(cat(u16(0, units, text), wide(key)), 4);
     b = cat(b, value);
@@ -20,7 +21,7 @@ export function version(languages) {
     return b;
   };
   const tables = Object.entries(languages).map(([lang, says]) => block(lang, Buffer.alloc(0), Object.entries(says).map(([k, v]) => block(k, wide(v), [], 1, v.length + 1))));
-  return block("VS_VERSION_INFO", cat(u32(0xfeef04bd, 0x10000), Buffer.alloc(44)), [block("StringFileInfo", Buffer.alloc(0), tables)], 0);
+  return block("VS_VERSION_INFO", cat(u32(0xfeef04bd, 0x10000), Buffer.alloc(44)), [...before.map(([key, says]) => block(key, Buffer.alloc(0), [block("040904b0", Buffer.alloc(0), Object.entries(says).map(([k, v]) => block(k, wide(v), [], 1, v.length + 1)))])), block("StringFileInfo", Buffer.alloc(0), tables)], 0);
 }
 // A solid square, the way icons hold it: a small header, rows of color, and a mask.
 export function square(side, [r, g, b]) {
@@ -30,18 +31,23 @@ export function square(side, [r, g, b]) {
 }
 export const iconGroup = (list) => cat(u16(0, 1, list.length), ...list.map(([id, side, img]) => cat([side & 255, side & 255, 0, 0], u16(1, 32), u32(img.length), u16(id))));
 export const asks = (level) => Buffer.from(`<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0"><trustInfo xmlns="urn:schemas-microsoft-com:asm.v3"><security><requestedPrivileges><requestedExecutionLevel level="${level}" uiAccess="false"/></requestedPrivileges></security></trustInfo></assembly>`);
-// res: { type: [[id, bytes]] } -> the three-level tree, then the data
+// res: { type: [[id, bytes]] } -> the three-level tree, then the data. In place of the bytes,
+// [[language, bytes]] holds one thing in several languages.
 function tree(res, base) {
-  const types = Object.entries(res).map(([t, list]) => [Number(t), list]), count = types.reduce((n, [, l]) => n + l.length, 0);
+  const types = Object.entries(res).map(([t, list]) => [Number(t), list]), several = (b) => Buffer.isBuffer(b) ? [[1033, b]] : b;
+  const items = types.reduce((n, [, l]) => n + l.length, 0), count = types.reduce((n, [, l]) => n + l.reduce((m, [, b]) => m + several(b).length, 0), 0);
   const dir = (kids) => cat(u32(0, 0, 0), u16(0, kids.length), ...kids.map(([id, to]) => u32(id, to)));
-  let sub = 16 + types.length * 8, leaf = sub + types.length * 16 + count * 8, info = leaf + count * 24, at = info + count * 16;
+  let sub = 16 + types.length * 8, leaf = sub + types.length * 16 + items * 8, info = leaf + items * 16 + count * 8, at = info + count * 16;
   const one = [], two = [], three = [], four = [], data = [];
   for (const [t, list] of types) {
     one.push([t, 0x80000000 + sub]); sub += 16 + list.length * 8;
     two.push(dir(list.map(([id, b]) => {
-      three.push(dir([[1033, info]])); four.push(u32(base + at, b.length, 0, 0)); info += 16;
-      const x = pad(b, 8); data.push(x); at += x.length;
-      const here = leaf; leaf += 24;
+      const kids = several(b).map(([lang, one]) => {
+        const x = pad(one, 8), here = info;
+        four.push(u32(base + at, one.length, 0, 0)); data.push(x); at += x.length; info += 16;
+        return [lang, here];
+      }), here = leaf;
+      three.push(dir(kids)); leaf += 16 + kids.length * 8;
       return [id, 0x80000000 + here];
     })));
   }
@@ -51,8 +57,10 @@ function tree(res, base) {
 // ---------- The program ----------
 // `late` are parts loaded only when needed, in rows of the kind `row`. `bss` is a section that
 // takes room in memory and has a size, but nothing in the file. `flat` lays the program out in
-// small steps, each part at its own address, as some drivers are.
-export function exe({ late = [], row = 1, bss = 0, flat = false, bits = 64, machine = bits === 64 ? 0x8664 : 0x14c, dll = false, subsystem = 2, imports = ["KERNEL32.dll", "USER32.dll"], resources = null, net = null, overlay = Buffer.alloc(0) } = {}) {
+// small steps, each part at its own address, as some drivers are. `home` is the address it was
+// built for, `moves` is [[page, [entries]]], what Windows changes when it can't have that one,
+// `settings` is the part that holds a program's settings, and `room` the size of the resources.
+export function exe({ late = [], row = 1, bss = 0, flat = false, bits = 64, machine = bits === 64 ? 0x8664 : 0x14c, dll = false, subsystem = 2, imports = ["KERNEL32.dll", "USER32.dll"], resources = null, net = null, home, moves, settings, room, overlay = Buffer.alloc(0) } = {}) {
   const plus = bits === 64, dirs = Array.from({ length: 16 }, () => [0, 0]), sections = [], headSize = 0x400, step = flat ? 16 : 512, page = flat ? 16 : 4096;
   const add = (name, make) => {
     const last = sections.at(-1), va = last ? last.va + Math.ceil(last.size / page) * page : flat ? headSize : 4096, from = last ? last.from + last.body.length : headSize;
@@ -78,16 +86,18 @@ export function exe({ late = [], row = 1, bss = 0, flat = false, bits = 64, mach
     dirs[1] = [va, at];
     return cat(...rows, Buffer.alloc(20), ...names);
   });
-  if (resources) add(".rsrc", (va) => { const b = Buffer.isBuffer(resources) ? resources : tree(resources, va); dirs[2] = [va, b.length]; return b; });
+  if (resources) add(".rsrc", (va) => { const b = Buffer.isBuffer(resources) ? resources : tree(resources, va); dirs[2] = [va, room ?? b.length]; return b; });
   if (late.length) add(".didat", (va) => {
     let at = 32 * (late.length + 1);
     const rows = late.map((n) => { const r = u32(row, va + at, 0, 0, 0, 0, 0, 0); at += n.length + 1; return r; });
     dirs[13] = [va, 32 * (late.length + 1)];
     return cat(...rows, Buffer.alloc(32), ...late.map((n) => n + "\0"));
   });
+  if (moves) add(".reloc", (va) => { const b = Buffer.isBuffer(moves) ? moves : cat(...moves.map(([at, list]) => cat(u32(at, 8 + list.length * 2), u16(...list)))); dirs[5] = [va, b.length]; return b; });
+  if (settings) add(".cfg", (va) => { dirs[10] = [va, settings.length]; return settings; });
   if (bss) { add(".bss", () => Buffer.alloc(0)); Object.assign(sections.at(-1), { size: bss, at: 0 }); }
   const size = sections.at(-1).va + Math.ceil(sections.at(-1).size / page) * page;
-  const optional = cat(u16(plus ? 0x20b : 0x10b, 14), u32(512, 512, 0, 4096, 4096), plus ? u32(0x40000000, 1) : u32(4096, 0x400000), u32(page, step), u16(6, 0, 0, 0, 6, 0), u32(0, size, headSize, 0), u16(subsystem, 0x8160),
+  const optional = cat(u16(plus ? 0x20b : 0x10b, 14), u32(512, 512, 0, 4096, 4096), plus ? u32(home ?? 0x40000000, 1) : u32(4096, home ?? 0x400000), u32(page, step), u16(6, 0, 0, 0, 6, 0), u32(0, size, headSize, 0), u16(subsystem, 0x8160),
     Buffer.alloc(plus ? 32 : 16), u32(0, 16), ...dirs.map((d) => u32(...d)));
   const head = cat("MZ", Buffer.alloc(22), u16(0x40), Buffer.alloc(34), u32(0x80), Buffer.alloc(64), "PE\0\0", u16(machine, sections.length), u32(0, 0, 0), u16(optional.length, dll ? 0x2022 : 0x22), optional,
     ...sections.map((s) => { const n = Buffer.alloc(8); n.write(s.name); return cat(n, u32(s.size, s.va, s.size, s.at, 0, 0), u16(0, 0), u32(0x40000040)); }));

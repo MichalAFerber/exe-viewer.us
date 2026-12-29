@@ -215,18 +215,19 @@
     } catch (e){ return null; }
   }
   // Was a certificate changed? The one it was made with is often in the same file, and its key
-  // tells. False only if that one is there and says no; nothing is claimed if it is missing.
+  // tells. False only if that one is there and says no, and null if it isn't there.
   async function intact(list, cert){
-    var wanted = keyId(cert, "2.5.29.35"), broken = false;
+    var wanted = keyId(cert, "2.5.29.35"), broken = null;
     for (var c of list){
       var id = wanted && keyId(c, "2.5.29.14");
       if (!same(c.subjectRaw, cert.issuerRaw) || id && !same(id, wanted)) continue;   // a maker can have several keys under one name
       if (await verify(c.key, ISSUED[oid(kids(cert.kind)[0])], body(cert.signature).subarray(1), cert.signed) !== false) return true;
-      broken = true;
+      broken = false;
     }
-    return !broken;
+    return broken;
   }
-  // `content` is what was signed. Returns { cert, ok, unsigned }: ok as in verify().
+  // `content` is what was signed. Returns { cert, ok, alone, unsigned }: ok as in verify(), and
+  // alone if the certificate that vouches for this one isn't in the file.
   async function signer(p7, node, content){
     var si = kids(node), who = kids(si[1]), cert = null, list = [], i;
     for (i = 0; i < p7.certs.length; i++){
@@ -245,8 +246,9 @@
     }
     var pss = oid(kids(si[n])[0]) === "1.2.840.113549.1.1.10";       // its salt length is a parameter; not read here
     if (ok) ok = pss ? null : await verify(cert.key, hash, body(si[n + 1]), data);
-    if (ok && !await intact(list, cert)) ok = false;                 // the name on it isn't the one that was certified
-    return { cert: cert, ok: ok, unsigned: si.find(function (x){ return x.tag === 0xa1; }) };
+    var known = ok ? await intact(list, cert) : null;
+    if (known === false) ok = false;                                 // the name on it isn't the one that was certified
+    return { cert: cert, ok: ok, alone: known === null, unsigned: si.find(function (x){ return x.tag === 0xa1; }) };
   }
 
   // ---------- Hashing without holding the file in memory ----------

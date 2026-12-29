@@ -17,7 +17,7 @@
   "use strict";
   var C = root.SIGNCORE, need = C.need, view = C.view, read = C.read, clean = C.clean, same = C.same;
   var MB = 1 << 20;
-  var CAP = { head: 65536, resources: 32 * MB, nodes: 20000, dlls: 2000, picture: 4 * MB, side: 1024, signature: 32 * MB, signatures: 10, manifest: MB,
+  var CAP = { head: 65536, resources: 32 * MB, nodes: 20000, dlls: 2000, picture: 4 * MB, side: 1024, signature: 32 * MB, signatures: 10, manifest: MB, moves: 32 * MB,
     beside: 20480 };   // what sits beside a signature without being covered by it: twice what is usual, and more than any real program has
 
   // A sentence the visitor can read. Any other error gets a general one from the page.
@@ -50,6 +50,9 @@
     var n = d.getUint32(dirs - 4, true), sections = [], bodyEnd = d.getUint32(optional + 60, true), i;
     var unit = d.getUint32(optional + 32, true), step = d.getUint32(optional + 36, true), flat = unit < 4096, last = 0;
     var short = n > 16 || dirs + n * 8 > first, odd = short || !unit || !step || (flat ? unit !== step : step < 512);   // short: the header has no room for its own list
+    // A 32-bit program can't stay at an address like these. Windows would move it, and change it on the way.
+    var home = kind === 0x10b ? d.getUint32(optional + 28, true) : 1;
+    if (!home || home > 0x7fffffff) odd = true;
     for (i = 0; i < count; i++){
       // Windows gives a section its size in memory, rounded up, whatever the file holds. With
       // small steps it takes the file as it is, so each part has to be at its own address.
@@ -82,7 +85,9 @@
     else if (sub === 3) out.kind = "Windows command-line app";
     else if (sub >= 10 && sub <= 13) out.kind = "Startup program (UEFI)";
 
-    if (odd){ out.admin = "unknown"; out.missing.push("imports", "resources", "version"); if (dir(14).at) out.dotnet = true; return out; }
+    // `used` is every place in the loaded program that a fact on the page comes from.
+    var used = [[0, sections.length ? sections[0].at : 0]], ALL = ["imports", "resources", "version"];
+    if (odd){ out.admin = "unknown"; out.missing = ALL; if (dir(14).at) out.dotnet = true; return out; }
 
     // .NET keeps its own note of which PCs it runs on; the header alone says "32-bit" for most.
     if (dir(14).at){
@@ -93,21 +98,53 @@
         if (flags & 1 && !wide && (!(flags & 2) || flags & 0x20000)) out.machine = flags & 2 ? "32-bit, on any" : "any";
       } catch (e){ /* the header's answer stands */ }
     }
+    // A program for ARM PCs can say 64-bit Intel/AMD in its header, so that programs for those
+    // can use it. What gives it away is an address in its settings.
+    if (wide && dir(10).at && d.getUint16(at + 4, true) === 0x8664) try {
+      var set = view(await load(dir(10).at, 208));
+      if (set.getUint32(0, true) >= 208 && (set.getUint32(200, true) || set.getUint32(204, true))) out.machine = "";
+    } catch (e){ /* the header's answer stands */ }
     if (dir(1).at) try { await imports(dir(1).at, 20, 12); } catch (e){ out.missing.push("imports"); }
     // Parts a program loads only when it needs them are listed apart from the rest.
     if (dir(13).at) try { await imports(dir(13).at, 32, 4); } catch (e){ if (out.missing.indexOf("imports") < 0) out.missing.push("late"); }
-    if (dir(2).at) try { await resources(dir(2).at); } catch (e){ out.missing.push("resources"); out.admin = "unknown"; if (!("ProductName" in out.info)) out.missing.push("version"); }
+    if (dir(2).at) try { await resources(dir(2).at, dir(2).size); } catch (e){ out.missing.push("resources"); out.admin = "unknown"; if (!("ProductName" in out.info)) out.missing.push("version"); }
+    if (dir(5).at && dir(5).size) try { await still(dir(5)); }
+    catch (e){ Object.assign(out, { admin: "unknown", missing: ALL, imports: [], contains: [], info: {}, icon: "" }); }
     return out;
+
+    // Windows may load a program at another address than the one it was built for, and then
+    // changes every place on this list. If one of them is part of what this page read, the
+    // running program doesn't say what the file says. Real tools never do that.
+    async function still(r){
+      need(r.size <= CAP.moves, "too many places");
+      var u = await load(r.at, r.size), v = view(u), p = 0, own = sections.find(function (s){ return dir(2).at >= s.at && dir(2).at < s.at + s.size; });
+      if (own) used.push([own.at, own.at + own.size]);
+      need(u.length === r.size, "the list is cut short");
+      while (p < u.length){
+        need(p + 8 <= u.length, "the list is cut short");
+        var page = v.getUint32(p, true), end = p + v.getUint32(p + 4, true);
+        need(end >= p + 8 && end <= u.length && page < 0xffffe000, "a bad list");
+        var near = used.filter(function (x){ return x[0] < page + 4104 && x[1] > page; });
+        if (near.length) for (var q = p + 8; q + 2 <= end; q += 2){
+          var e = v.getUint16(q, true), from = page + (e & 4095), to = from + (e >> 12 === 3 ? 4 : 8);
+          need(!(e >> 12) || !near.some(function (x){ return from < x[1] && to > x[0]; }), "Windows would change it");
+        }
+        p = end;
+      }
+    }
 
     // A list of rows, each with the address of a file's name at `at`, up to a row without one.
     async function imports(address, row, at){
       var list = await load(address, CAP.dlls * row), v = view(list), names = out.imports;
       for (var p = 0; p + row <= list.length; p += row){
         var a = v.getUint32(p + at, true);
-        if (!a) return;
+        if (!a){ used.push([address, address + p + row]); return; }
+        need(row === 32 || v.getUint32(p + 16, true), "Windows stops at a row like this");
         need(row === 20 || v.getUint32(p, true) === 1, "an old kind of row, with another kind of address");
         var u = await load(a, 256), end = u.indexOf(0), name = clean(new TextDecoder("latin1").decode(u.subarray(0, end)), 100);
         need(end >= 0, "a name that never ends");
+        need(!u.subarray(0, end).some(function (b){ return b < 0x21 || b > 0x7e; }), "a name with a sign this page wouldn't show");
+        used.push([a, a + end + 1]);
         if (name && !names.some(function (x){ return x.toLowerCase() === name.toLowerCase(); })) names.push(name);
       }
       throw new Error("the list never ended, so this is only part of it");
@@ -116,10 +153,11 @@
     // Resources: a tree three levels deep (type, name, language). The depth is fixed here, so
     // a tree that points back at itself ends, and the node count bounds how wide it can get.
     // Windows looks numbers up by halves, so in a row that isn't sorted it can miss one we see.
-    async function resources(address){
+    async function resources(address, size){
+      need(size >= 16, "too small to hold anything");                // Windows may find nothing here, or may not look at the size
       var f = find(address);
       need(f, "an address points outside the file");
-      var u = await read(blob, f.from, Math.min(f.left, CAP.resources)), v = view(u), byType = new Map(), nodes = 0, odd = false, i;
+      var u = await read(blob, f.from, Math.min(f.left, size, CAP.resources)), v = view(u), byType = new Map(), nodes = 0, odd = false, twins = [], i;
       function walk(p, level, path){
         if (p + 16 > u.length){ odd = true; return; }
         var named = v.getUint16(p + 12, true), total = named + v.getUint16(p + 14, true), before = -1;
@@ -127,26 +165,35 @@
         for (var k = 0; k < total; k++){
           need(++nodes < CAP.nodes, "too many resources");
           var id = v.getUint32(p + 16 + k * 8, true), to = v.getUint32(p + 20 + k * 8, true), here = path.concat(id);
-          if (id >>> 31 !== +(k < named) || k >= named && (id <= before || id > 65535)) odd = true;
+          if (id >>> 31 !== +(k < named) || k >= named && (id < before || id > 65535)) odd = true;
+          var twin = k >= named && id === before;                    // fine if both are the same, which is checked below
+          if (twin && level < 2) odd = true;
           before = k < named ? -1 : id;
           if (to >>> 31){ if (level < 2) walk(to & 0x7fffffff, level + 1, here); else odd = true; }
           else if (level === 2 && to + 16 <= u.length){
             if (!byType.has(here[0])) byType.set(here[0], []);
-            byType.get(here[0]).push({ id: here[1], at: v.getUint32(to, true), size: v.getUint32(to + 4, true) });
+            var mine = byType.get(here[0]), item = { id: here[1], lang: id, at: v.getUint32(to, true), size: v.getUint32(to + 4, true) };
+            if (twin && mine.length) twins.push([mine[mine.length - 1], item]);
+            mine.push(item);
           } else odd = true;
         }
       }
-      function data(r, cap){ return r && r.size && r.size <= cap ? load(r.at, r.size).then(function (b){ return b.length === r.size ? b : null; }).catch(function (){ return null; }) : null; }
+      function data(r, cap){ return r && r.size && r.size <= cap && r.at >= address && r.at + r.size <= address + size ? load(r.at, r.size).then(function (b){ return b.length === r.size ? b : null; }).catch(function (){ return null; }) : null; }
       function group(id){ return byType.get(id) || []; }
       walk(0, 0, []);
+      for (i = 0; i < twins.length && !odd; i++){
+        var one = i < 20 && await data(twins[i][0], MB), two = one && await data(twins[i][1], MB);
+        if (!two || !same(one, two)) odd = true;
+      }
 
       var other = 0;
       byType.forEach(function (list, id){ if (KIND[id]) out.contains.push([list.length, KIND[id][list.length === 1 ? 0 : 1]]); else other += list.length; });
       out.contains.sort(function (a, b){ return b[0] - a[0]; });
       if (other) out.contains.push([other, "other"]);
 
-      // Windows goes by the version block with the number 1.
-      var ver = group(16).length && await data(group(16).find(function (r){ return r.id === 1; }), MB);
+      // Windows goes by the version block with the number 1, in the language of the PC. This page
+      // takes U.S. English, or else the first.
+      var blocks = group(16).filter(function (r){ return r.id === 1; }), ver = group(16).length && await data(blocks.find(function (r){ return r.lang === 1033; }) || blocks[0], MB);
       if (ver) try { out.info = version(ver); } catch (e){ ver = null; }
       if (group(16).length && !ver || odd) out.missing.push("version");
       // Windows goes by the manifest with the number 1. If there are several, they must agree.
@@ -181,6 +228,8 @@
   // if it doesn't say, or "unknown". This reads XML the strict way and in one pass; anything
   // it isn't sure about throws.
   var LEVEL = new Map([["requireadministrator", "requireAdministrator"], ["highestavailable", "highestAvailable"], ["asinvoker", "asInvoker"]]);
+  // Windows looks for the level at one place only, and in Microsoft's own namespaces.
+  var PLACE = ["assembly", "trustInfo", "security", "requestedPrivileges", "requestedExecutionLevel"], OURS = /^urn:schemas-microsoft-com:asm\.v[123]$/;
   function asks(u){
     var kind = u[0] === 0xff && u[1] === 0xfe || u[0] === 0x3c && !u[1] ? "utf-16le" : u[0] === 0xfe && u[1] === 0xff || !u[0] && u[1] === 0x3c ? "utf-16be" : "utf-8";
     var s = new TextDecoder(kind, { fatal: true }).decode(u), p = 0, open = [], root = false, found = null, m;
@@ -208,7 +257,7 @@
       } else if (s.startsWith("<!--", p)) past("-->", p + 4);
       else if (s.startsWith("<![CDATA[", p)){ need(open.length, "text outside"); past("]]>", p + 9); }
       else if (s.startsWith("<?", p)) past("?>", p + 2);
-      else if ((m = take(/<\/([^\s<>/="'&!?]+)\s*>/y))) need(open.pop() === m[1], "ends in the wrong place");
+      else if ((m = take(/<\/([^\s<>/="'&!?]+)\s*>/y))) need((open.pop() || {}).tag === m[1], "ends in the wrong place");
       else {
         m = take(/<([^\s<>/="'&!?]+)/y);
         need(m, "not an element");
@@ -220,11 +269,15 @@
         }
         m = take(/\s*(\/?)>/y);
         need(m, "not an element");
-        if (tag.split(":").pop() === "requestedExecutionLevel"){
-          var level = LEVEL.get((has.get("level") || "").trim().toLowerCase()) || "unknown";
+        need(open.length < 100, "too deep");
+        var up = open[open.length - 1], spaces = Object.create(up ? up.spaces : null), parts = tag.split(":"), name = parts.pop();
+        has.forEach(function (v, k){ if (k === "xmlns" || k.startsWith("xmlns:")) spaces["@" + k.slice(6)] = v; });
+        var place = (!up || up.place) && parts.length < 2 && name === PLACE[open.length] && OURS.test(spaces["@" + (parts[0] || "")] || "");
+        if (name.toLowerCase() === "requestedexecutionlevel"){
+          var level = place && LEVEL.get((has.get("level") || "").trim().toLowerCase()) || "unknown";
           found = found && found !== level ? "unknown" : level;
         }
-        if (!m[1]) open.push(tag);
+        if (!m[1]) open.push({ tag: tag, spaces: spaces, place: place });
       }
     }
     need(root && !open.length, "never ends");
@@ -234,7 +287,7 @@
   // The version block: nested records of [length, value length, type, name, value, records].
   // Text can be there in several languages; U.S. English is used if present, or else the first.
   function version(u){
-    var d = view(u), found = {}, english = {}, count = 0;
+    var d = view(u), tables = [], count = 0, text = false;
     function str(p, end){ var q = p; while (q + 1 < end && (u[q] || u[q + 1])) q += 2; return [new TextDecoder("utf-16le").decode(u.subarray(p, Math.min(q, p + 8192))), q + 2]; }
     (function record(p, end, depth, into){
       if (p + 8 > end || ++count > 2000) return end;
@@ -245,12 +298,13 @@
       if (depth === 3){ if (size && !(key[0] in into)) into[key[0]] = clean(str(q, end)[0]); return end; }
       if (depth === 0) need(key[0] === "VS_VERSION_INFO", "not a version block");
       if (depth === 0) q = q + size + 3 & ~3;
-      if (depth === 2) into = /^0409/i.test(key[0]) ? english : found;
+      if (depth === 1){ if (text || key[0] !== "StringFileInfo") return end; text = true; }
+      if (depth === 2) tables.push(into = { "": key[0] });
       while (q < end) q = Math.max(q + 4, record(q, end, depth + 1, into) + 3 & ~3);
       return end;
     })(0, u.length, 0, {});
-    var pick = {};
-    ["ProductName", "ProductVersion", "FileDescription", "CompanyName", "FileVersion", "LegalCopyright"].forEach(function (k){ pick[k] = english[k] || found[k] || ""; });
+    var pick = {}, says = tables.find(function (t){ return /^0409/i.test(t[""]); }) || tables[0] || {};
+    ["ProductName", "ProductVersion", "FileDescription", "CompanyName", "FileVersion", "LegalCopyright"].forEach(function (k){ pick[k] = says[k] || ""; });
     return pick;
   }
 
@@ -262,7 +316,7 @@
   // What usually sits beside a signature, unsigned: another signature, and the date from a time service.
   var BESIDE = [NESTED, "1.3.6.1.4.1.311.3.3.1", "1.2.840.113549.1.9.6"];
   async function signature(p, tick){
-    var out = { state: "unsigned", signers: [], hashes: [], loose: false }, t = p.table, blob = p.blob;
+    var out = { state: "unsigned", signers: [], hashes: [], loose: false, alone: false }, t = p.table, blob = p.blob;
     need(t, "the header has no room for the entry");
     if (!t.at && !t.size) return out;
     need(t.at >= p.entry + 8 && t.size >= 8 && t.size <= CAP.signature && t.at + t.size <= blob.size, "the signature is cut off");
@@ -289,6 +343,7 @@
       var who = await C.signer(s.p7, s.p7.signers[0], s.signed);
       if (!out.signers.some(function (x){ return x.name === who.cert.name && x.issuer === who.cert.issuer; })) out.signers.push({ name: who.cert.name, issuer: who.cert.issuer });
       if (s.hash) out.hashes.push(s.hash);
+      if (who.alone) out.alone = true;
       if (who.ok === false || sums[s.hash] && !same(sums[s.hash], s.sum)) checks.push(false);
       else checks.push(who.ok && sums[s.hash] ? true : null);
     }
