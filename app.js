@@ -36,6 +36,7 @@
       audio:    { domain:"audio-viewer.us"     , label:"Audio Viewer"     , kind:"an audio file" },
       cert:     { domain:"cert-viewer.us"      , label:"Cert Viewer"      , kind:"a certificate" },
       data:     { domain:"data-viewer.us"      , label:"Data Viewer"      , kind:"a data file" },
+      dmg:      { domain:"dmg-viewer.us"       , label:"DMG Viewer"       , kind:"a Mac disk image" },
       docx:     { domain:"docx-viewer.us"      , label:"DOCX Viewer"      , kind:"a Word document" },
       eml:      { domain:"eml-viewer.us"       , label:"EML Viewer"       , kind:"an email file" },
       epub:     { domain:"epub-viewer.us"      , label:"EPUB Viewer"      , kind:"an e-book" },
@@ -55,6 +56,8 @@
     var FAMILY_MAP = {
       // apk
       apk:"apk",
+      // dmg
+      dmg:"dmg",
       // exe
       exe:"exe", dll:"exe",
       // sheets
@@ -386,7 +389,7 @@
   function setNav(open){
     var was = body.classList.contains("nav-open");
     body.classList.toggle("nav-open", open); btnMenu.setAttribute("aria-expanded", open ? "true" : "false");
-    id("main").inert = open; topbar.inert = open; footerEl.inert = open;       // Tab stays in the open menu
+    id("main").inert = open; topbar.inert = open; footerEl.inert = open; doc.querySelector(".skip").inert = open; id("navPanel").inert = !open;       // Tab stays in the open menu, and out of a closed one
     if (open) id("navPanel").querySelector("a").focus(); else if (was) btnMenu.focus();
   }
   btnMenu.addEventListener("click", function(){ setNav(!body.classList.contains("nav-open")); });

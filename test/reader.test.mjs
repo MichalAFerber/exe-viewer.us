@@ -161,3 +161,10 @@ test("random damage never hangs, crashes, or passes as unchanged by accident", a
   assert.deepEqual(slow, []);
   assert.ok(seen.refused && seen.changed && seen.unsigned, JSON.stringify(seen));
 });
+
+test("a name from a file is shown without the letters that can't be seen", () => {
+  const { clean } = globalThis.SIGNCORE;
+  assert.equal(clean("Fire\u00adfox\u{e0041}\u{e007f}\u202e\u200b\u3164"), "Firefox");
+  assert.equal(clean("\u00ad\u{e0020}"), "");
+  assert.equal(clean("Café 👩‍💻 写真"), "Café 👩‍💻 写真");
+});

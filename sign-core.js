@@ -31,7 +31,7 @@
     s = String(s == null ? "" : s)
       .replace(/[\t\r\n\u2028\u2029]+/g, " ")
       // eslint-disable-next-line no-control-regex
-      .replace(/[\u0000-\u001f\u007f-\u009f\u061c\u200b\u200e\u200f\u202a-\u202e\u2060-\u2069\ufeff]/g, "")
+      .replace(/[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u115f\u1160\u180e\u200b\u200e\u200f\u202a-\u202e\u2060-\u206f\u3164\ufeff\uffa0\ufff0-\ufffb\u{e0000}-\u{e0fff}]|\u034f|\u17b4|\u17b5/gu, "")
       .trim();
     if (!/[^\s\p{Default_Ignorable_Code_Point}\u2800]/u.test(s)) return "";
     max = max || 300;

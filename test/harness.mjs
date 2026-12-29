@@ -239,13 +239,20 @@ check("the header stays while the keyboard is in it", await pf.evaluate(() => !d
 await pf.keyboard.press("Enter");
 check("Enter opens the menu and moves into it", (await focused()) === "Home", await focused());
 const names = await pf.evaluate(() => [...document.querySelectorAll("#navPanel nav a")].map((a) => a.textContent.trim()));
-check("the menu lists this viewer and its new sister, in order", names.length === 18 && String(names.slice(1)) === String(names.slice(1).sort((a, b) => a.toLowerCase() < b.toLowerCase() ? -1 : 1)) && names.includes("APK") && names.includes("EXE"), names);
-for (let i = 0; i < 20; i++) await pf.keyboard.press("Tab");
-check("Tab stays in the open menu", await pf.evaluate(() => document.activeElement === document.body || document.getElementById("navPanel").contains(document.activeElement)), await focused());
+check("the menu lists this viewer and its new sisters, in order", names.length === 19 && String(names.slice(1)) === String(names.slice(1).sort((a, b) => a.toLowerCase() < b.toLowerCase() ? -1 : 1)) && names.includes("APK") && names.includes("DMG") && names.includes("EXE"), names);
+let out = "";
+for (let i = 0; i < 25; i++) { await pf.keyboard.press("Tab"); if (await pf.evaluate(() => document.activeElement !== document.body && !document.getElementById("navPanel").contains(document.activeElement))) out = await focused(); }
+check("Tab stays in the open menu", !out, out);
 await pf.keyboard.press("Escape");
 check("Escape closes the menu and goes back to its button", (await focused()) === "btnMenu" && await pf.evaluate(() => !document.body.classList.contains("nav-open")), await focused());
-await pf.keyboard.press("Tab");
-check("a closed menu can't be tabbed into", await pf.evaluate(() => !document.getElementById("navPanel").contains(document.activeElement)));
+let into = "", skip = false;                                // at once, while the menu still slides away, and once around the page
+for (const key of ["Shift+Tab", "Tab"]) for (let i = 0; i < 20; i++) {
+  await pf.keyboard.press(key);
+  if (await pf.evaluate(() => document.getElementById("navPanel").contains(document.activeElement))) into = key + " to " + await focused();
+  skip ||= await focused() === "Skip to content";
+}
+check("a closed menu can't be tabbed into", !into, into);
+check("Tab reaches the link to the content", skip);
 await pf.setInputFiles("#fileInput", { name: "letter.docx", mimeType: "", buffer: Buffer.from("x") });
 check("another viewer's file gets an offer to open it there", /docx-viewer\.us/.test(await pf.textContent("#routeGo")) && (await focused()) === "routeGo");
 await pf.keyboard.press("Escape");
