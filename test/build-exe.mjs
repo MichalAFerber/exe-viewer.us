@@ -49,11 +49,15 @@ function tree(res, base) {
 }
 
 // ---------- The program ----------
-export function exe({ bits = 64, machine = bits === 64 ? 0x8664 : 0x14c, dll = false, subsystem = 2, imports = ["KERNEL32.dll", "USER32.dll"], resources = null, net = null, overlay = Buffer.alloc(0) } = {}) {
-  const plus = bits === 64, dirs = Array.from({ length: 16 }, () => [0, 0]), sections = [], headSize = 0x400;
+// `late` are parts loaded only when needed, in rows of the kind `row`. `bss` is a section that
+// takes room in memory and has a size, but nothing in the file. `flat` lays the program out in
+// small steps, each part at its own address, as some drivers are.
+export function exe({ late = [], row = 1, bss = 0, flat = false, bits = 64, machine = bits === 64 ? 0x8664 : 0x14c, dll = false, subsystem = 2, imports = ["KERNEL32.dll", "USER32.dll"], resources = null, net = null, overlay = Buffer.alloc(0) } = {}) {
+  const plus = bits === 64, dirs = Array.from({ length: 16 }, () => [0, 0]), sections = [], headSize = 0x400, step = flat ? 16 : 512, page = flat ? 16 : 4096;
   const add = (name, make) => {
-    const last = sections.at(-1), va = last ? last.va + Math.ceil(last.body.length / 4096) * 4096 : 4096, from = last ? last.from + last.body.length : headSize;
-    sections.push({ name, va, from, body: pad(make(va), 512) });
+    const last = sections.at(-1), va = last ? last.va + Math.ceil(last.size / page) * page : flat ? headSize : 4096, from = last ? last.from + last.body.length : headSize;
+    const body = pad(make(va), step);
+    sections.push({ name, va, from, body, size: body.length, at: from });
     return va;
   };
   add(".text", (va) => {
@@ -75,11 +79,18 @@ export function exe({ bits = 64, machine = bits === 64 ? 0x8664 : 0x14c, dll = f
     return cat(...rows, Buffer.alloc(20), ...names);
   });
   if (resources) add(".rsrc", (va) => { const b = Buffer.isBuffer(resources) ? resources : tree(resources, va); dirs[2] = [va, b.length]; return b; });
-  const size = sections.at(-1).va + Math.ceil(sections.at(-1).body.length / 4096) * 4096;
-  const optional = cat(u16(plus ? 0x20b : 0x10b, 14), u32(512, 512, 0, 4096, 4096), plus ? u32(0x40000000, 1) : u32(4096, 0x400000), u32(4096, 512), u16(6, 0, 0, 0, 6, 0), u32(0, size, headSize, 0), u16(subsystem, 0x8160),
+  if (late.length) add(".didat", (va) => {
+    let at = 32 * (late.length + 1);
+    const rows = late.map((n) => { const r = u32(row, va + at, 0, 0, 0, 0, 0, 0); at += n.length + 1; return r; });
+    dirs[13] = [va, 32 * (late.length + 1)];
+    return cat(...rows, Buffer.alloc(32), ...late.map((n) => n + "\0"));
+  });
+  if (bss) { add(".bss", () => Buffer.alloc(0)); Object.assign(sections.at(-1), { size: bss, at: 0 }); }
+  const size = sections.at(-1).va + Math.ceil(sections.at(-1).size / page) * page;
+  const optional = cat(u16(plus ? 0x20b : 0x10b, 14), u32(512, 512, 0, 4096, 4096), plus ? u32(0x40000000, 1) : u32(4096, 0x400000), u32(page, step), u16(6, 0, 0, 0, 6, 0), u32(0, size, headSize, 0), u16(subsystem, 0x8160),
     Buffer.alloc(plus ? 32 : 16), u32(0, 16), ...dirs.map((d) => u32(...d)));
   const head = cat("MZ", Buffer.alloc(22), u16(0x40), Buffer.alloc(34), u32(0x80), Buffer.alloc(64), "PE\0\0", u16(machine, sections.length), u32(0, 0, 0), u16(optional.length, dll ? 0x2022 : 0x22), optional,
-    ...sections.map((s) => { const n = Buffer.alloc(8); n.write(s.name); return cat(n, u32(s.body.length, s.va, s.body.length, s.from, 0, 0), u16(0, 0), u32(0x40000040)); }));
+    ...sections.map((s) => { const n = Buffer.alloc(8); n.write(s.name); return cat(n, u32(s.size, s.va, s.size, s.at, 0, 0), u16(0, 0), u32(0x40000040)); }));
   return cat(head, Buffer.alloc(headSize - head.length), ...sections.map((s) => s.body), overlay);
 }
 

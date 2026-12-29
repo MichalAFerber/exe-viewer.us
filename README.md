@@ -21,7 +21,7 @@ it. No accounts and no uploads. Everything runs locally in your browser.
 - **What the file says**: description, company, version, and copyright.
 - **How it runs**: the kind of PC it's made for, .NET, and whether it asks for administrator
   rights.
-- **Parts**: the Windows files it uses, and the icons, dialogs, and other parts inside.
+- **Parts**: the Windows files it uses, those it loads later included, and the icons, dialogs, and other parts inside.
 - **Built-in example**, made up for the page. There's no sample file to download.
 - **No build and no dependencies.** It works offline, even from `file://`.
 - **Private page counts**: self-hosted, cookieless [Plausible](https://plausible.io/). It never
@@ -54,17 +54,23 @@ Every size, count, and depth in a file is checked against a limit before it's us
 goes past one gets a sentence that says it can't be shown.
 
 A file can be built so that Windows reads it one way and a page like this another, to hide
-something. When a file is odd in a way like that, the page says it can't read it or couldn't check
-it. [`test/disagree.test.mjs`](test/disagree.test.mjs) holds the tricks we know of.
+something. So the page reads the sections and the resources only if they have the form that real
+build tools write, measured on 178 real programs, and says it can't read any other.
+[`test/disagree.test.mjs`](test/disagree.test.mjs) holds the tricks we know of.
 
 The address keeps the name of the file you opened, after a `#`, where browsers don't send it to
-any server.
+any server. Someone who opens such a link is told that it was shared for a file, and not the name.
 
 ## What it can't tell you
 
+These pages read honest files right and refuse odd ones, but someone who works at it may still find
+a way to fool them.
+
 - A signature says who signed a file and that it's unchanged. It doesn't say what the program
   does.
-- Anyone can make a certificate with any name in it.
+- Anyone can make a certificate with any name in it. If the certificate it was made with is in the
+  file too, the page checks the one against the other, and a name typed over later shows as
+  changed. If it isn't there, the page can't tell.
 - A browser can't ask Windows whether it trusts a certificate, or whether the certificate was
   canceled. The page says how to check on a PC.
 - Signatures that use SHA-384 or SHA-512 for the file itself, and Windows files signed through a

@@ -39,15 +39,16 @@ const pair = {
   dsa: () => crypto.generateKeyPairSync("dsa", { modulusLength: 2048, divisorLength: 256 }),
 };
 let count = 0;
-// A signer: a key, and a certificate that names it. Nobody vouches for either name.
-export function person(cn, { type = "rsa", issuer = cn, org = "", text } = {}) {
+// A signer: a key, and a certificate that names it. Nobody vouches for either name, unless
+// `issuer` is another person made here. `ids` is [its key's number, its issuer's key's number].
+export function person(cn, { type = "rsa", issuer = cn, org = "", text, ids } = {}) {
+  const more = ids ? [der(0xa3, seq(seq(oid("2.5.29.14"), oct(oct(ids[0]))), seq(oid("2.5.29.35"), oct(seq(der(0x80, ids[1]))))))] : [];
   const { privateKey, publicKey } = pair[type]();
-  const spki = publicKey.export({ type: "spki", format: "der" }), serial = int(++count), from = name(issuer, "", text);
-  const sig = alg("1.2.840.113549.1.1.11");
-  const tbs = seq(der(0xa0, int(2)), serial, sig, from, seq(time(new Date("2026-01-01")), time(new Date("2046-01-01"))), name(cn, org, text), spki);
-  // The page never checks this last signature, and says so; it only has to be there.
-  const cert = seq(tbs, sig, der(3, Buffer.concat([Buffer.from([0]), type === "rsa" ? crypto.sign("sha256", tbs, privateKey) : Buffer.alloc(256)])));
-  return { key: privateKey, spki, cert, serial, issuer: from, type, sign: (h, data) => crypto.sign(h, data, privateKey) };
+  const spki = publicKey.export({ type: "spki", format: "der" }), serial = int(++count), from = issuer.subject || name(issuer, "", text), subject = name(cn, org, text);
+  const by = typeof issuer === "string" ? { key: privateKey, type } : issuer, sig = { rsa: alg("1.2.840.113549.1.1.11"), ec: seq(oid("1.2.840.10045.4.3.2")), dsa: seq(oid("2.16.840.1.101.3.4.3.2")) }[by.type];
+  const tbs = seq(der(0xa0, int(2)), serial, sig, from, seq(time(new Date("2026-01-01")), time(new Date("2046-01-01"))), subject, spki, ...more);
+  const cert = seq(tbs, sig, der(3, Buffer.concat([Buffer.from([0]), crypto.sign("sha256", tbs, by.key)])));
+  return { key: privateKey, spki, cert, serial, subject, issuer: from, type, sign: (h, data) => crypto.sign(h, data, privateKey) };
 }
 export const fingerprint = (who) => hash("sha256", who.cert).toString("hex");
 

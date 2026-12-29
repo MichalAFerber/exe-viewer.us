@@ -97,13 +97,14 @@
     return out;
   }
   async function certificate(raw){
-    var tbs = kids(kids(der(raw))[0]), i = tbs[0] && tbs[0].tag === 0xa0 ? 1 : 0;
+    var all = kids(der(raw)), tbs = kids(all[0]), i = tbs[0] && tbs[0].tag === 0xa0 ? 1 : 0;
     need(tbs.length >= i + 6, "the certificate is cut short");
     var issuer = names(tbs[i + 2]), subject = names(tbs[i + 4]);
     return {
       name: subject.CN || subject.O || subject.OU || "",
       issuer: issuer.CN || issuer.O || issuer.OU || "",
-      serial: body(tbs[i]), issuerRaw: whole(tbs[i + 2]), key: whole(tbs[i + 5]),
+      serial: body(tbs[i]), issuerRaw: whole(tbs[i + 2]), key: whole(tbs[i + 5]), subjectRaw: whole(tbs[i + 4]),
+      signed: whole(all[0]), kind: all[1], signature: all[2], more: tbs.slice(i + 6),
       fingerprint: hex(new Uint8Array(await subtle.digest("SHA-256", raw)))
     };
   }
@@ -202,12 +203,36 @@
     need(certs.length <= 50 && signers.length <= 10, "the signature has too many parts");
     return { content: kids(sd[2]), certs: certs.map(whole), signers: signers };
   }
+  // How the maker of a certificate signed it, by the name of the hash.
+  var ISSUED = { "1.2.840.113549.1.1.4": "MD5", "1.2.840.113549.1.1.5": "SHA-1", "1.2.840.113549.1.1.11": "SHA-256", "1.2.840.113549.1.1.12": "SHA-384", "1.2.840.113549.1.1.13": "SHA-512",
+    "1.2.840.10045.4.1": "SHA-1", "1.2.840.10045.4.3.2": "SHA-256", "1.2.840.10045.4.3.3": "SHA-384", "1.2.840.10045.4.3.4": "SHA-512", "1.2.840.10040.4.3": "SHA-1", "2.16.840.1.101.3.4.3.2": "SHA-256" };
+  // The number of a certificate's own key ("2.5.29.14"), or of its issuer's ("2.5.29.35"); null if it isn't there.
+  function keyId(cert, id){
+    try {
+      var list = cert.more.find(function (n){ return n.tag === 0xa3; }), x = kids(kids(list)[0]).map(kids).find(function (k){ return oid(k[0]) === id; });
+      x = der(body(x[x.length - 1]));
+      return id === "2.5.29.14" ? body(x) : body(kids(x).find(function (n){ return n.tag === 0x80; }));
+    } catch (e){ return null; }
+  }
+  // Was a certificate changed? The one it was made with is often in the same file, and its key
+  // tells. False only if that one is there and says no; nothing is claimed if it is missing.
+  async function intact(list, cert){
+    var wanted = keyId(cert, "2.5.29.35"), broken = false;
+    for (var c of list){
+      var id = wanted && keyId(c, "2.5.29.14");
+      if (!same(c.subjectRaw, cert.issuerRaw) || id && !same(id, wanted)) continue;   // a maker can have several keys under one name
+      if (await verify(c.key, ISSUED[oid(kids(cert.kind)[0])], body(cert.signature).subarray(1), cert.signed) !== false) return true;
+      broken = true;
+    }
+    return !broken;
+  }
   // `content` is what was signed. Returns { cert, ok, unsigned }: ok as in verify().
   async function signer(p7, node, content){
-    var si = kids(node), who = kids(si[1]), cert = null, i;
-    for (i = 0; i < p7.certs.length && !cert; i++){
+    var si = kids(node), who = kids(si[1]), cert = null, list = [], i;
+    for (i = 0; i < p7.certs.length; i++){
       try { var c = await certificate(p7.certs[i]); } catch (e){ continue; }   // not a certificate; the one that's needed may follow
-      if (who[1] && same(c.serial, body(who[1])) && same(c.issuerRaw, whole(who[0]))) cert = c;
+      list.push(c);
+      if (!cert && who[1] && same(c.serial, body(who[1])) && same(c.issuerRaw, whole(who[0]))) cert = c;
     }
     need(cert, "the signer's certificate is missing");
     var hash = HASH[oid(kids(si[2])[0])], n = 3, data = content, ok = true;
@@ -220,6 +245,7 @@
     }
     var pss = oid(kids(si[n])[0]) === "1.2.840.113549.1.1.10";       // its salt length is a parameter; not read here
     if (ok) ok = pss ? null : await verify(cert.key, hash, body(si[n + 1]), data);
+    if (ok && !await intact(list, cert)) ok = false;                 // the name on it isn't the one that was certified
     return { cert: cert, ok: ok, unsigned: si.find(function (x){ return x.tag === 0xa1; }) };
   }
 

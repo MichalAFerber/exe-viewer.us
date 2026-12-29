@@ -201,7 +201,8 @@
     return on + (f.dotnet ? " (.NET)" : "");
   }
   function render(f){
-    var info = f.info, grid = el("div", "cert-grid"), signed = section("Signed by"), damaged = "Part of this is damaged, so this page can’t read it.";
+    var info = f.info, grid = el("div", "cert-grid"), signed = section("Signed by"), damaged = "Part of this is damaged or built in an unusual way, so this page can’t read it.";
+    function lost(part){ return f.missing.indexOf(part) >= 0; }
     f.title = info.ProductName || info.FileDescription || short(currentName) || "Windows program";
     signed.id = "signedBy"; signed.appendChild(note("Checking…"));
     dataView.textContent = "";
@@ -209,16 +210,16 @@
     grid.appendChild(signed);
     var says = [kv("Description", info.FileDescription), kv("Company", info.CompanyName), kv("File version", info.FileVersion), kv("Copyright", info.LegalCopyright)].filter(Boolean);
     grid.append(
-      section.apply(null, ["What the file says about itself"].concat(says, note(says.length ? "Whoever built the file typed this. Nobody checks it." : "Nothing. Whoever built the file left this blank."))),
+      section.apply(null, ["What the file says about itself"].concat(says, note(lost("version") ? damaged : says.length ? "Whoever built the file typed this. Nobody checks it." : "Nothing. Whoever built the file left this blank."))),
       section("How it runs",
         kv("Made for", machine(f)),
-        kv("Administrator", f.admin === "requireAdministrator" ? "Asks for it" : f.admin === "highestAvailable" ? "Asks for it if your account has it" : f.admin === "unknown" ? "Couldn’t tell" : "Doesn’t ask for it"),
+        kv("Administrator", f.admin === "requireAdministrator" ? "Asks for it" : f.admin === "highestAvailable" ? "Asks for it if your account has it" : f.admin === "unknown" ? "Couldn’t tell" : f.admin === "asInvoker" ? "Doesn’t ask for it"
+          : "The file doesn’t say" + (/^32-bit/.test(f.machine) && /app$/.test(f.kind) ? ". Windows may still ask if it looks like an installer." : "")),
         kv("File size", size(f.size))));
-    var own = f.imports.filter(function(n){ return !inWindows(n); }), lost = f.missing.indexOf("imports") >= 0;
-    if (f.imports.length > own.length || lost) grid.appendChild(section("Windows parts it uses", chips(f.imports.filter(inWindows)), note(lost ? damaged : "")));
+    var own = f.imports.filter(function(n){ return !inWindows(n); }), more = lost("imports") ? damaged : lost("late") ? "This program can load more parts later. This page can’t read that list." : "";
+    if (f.imports.length > own.length || more) grid.appendChild(section("Windows parts it uses", chips(f.imports.filter(inWindows)), note(more)));
     if (own.length) grid.appendChild(section("Other parts it uses", chips(own)));
-    lost = f.missing.indexOf("resources") >= 0;
-    if (f.contains.length || lost) grid.appendChild(section("Contains", chips(f.contains.map(function(c){ return c[0].toLocaleString("en-US") + " " + c[1]; })), note(lost ? damaged : "")));
+    if (f.contains.length || lost("resources")) grid.appendChild(section("Contains", chips(f.contains.map(function(c){ return c[0].toLocaleString("en-US") + " " + c[1]; })), note(lost("resources") ? damaged : "")));
   }
   var NOTE = {
     unchanged: "Anyone can make a certificate with any name. This page can’t tell whether the publisher is who it says it is, whether Windows trusts this certificate, or whether it was canceled. To check on a PC: right-click the file, then Properties, then Digital Signatures. A signature says who signed a file, not what it does.",
@@ -526,27 +527,21 @@
       var fvhSub = doc.querySelector(".empty-sub");           // "Receiving …" while the hand-off is pending
       if (fvhSub && fvhName){
         var fvhSubPrev = fvhSub.textContent;
-        fvhSub.textContent = "Receiving “\u2068" + fvhName + "\u2069”…";
+        fvhSub.textContent = "Receiving a file…";                // not its name, which is a stranger's words
         setTimeout(function(){ fvhSub.textContent = fvhSubPrev; }, 10000);
       }
     }
   }
 
   // A bookmarked or shared link can carry the name of the file last viewed
-  // (#name=, set by syncLinkName above). No content is ever recoverable
-  // from a name alone -- this only labels the empty state, and it never
-  // fetches or renders anything on the strength of it. Skipped when an
-  // #fvh hand-off is already customizing the same element.
+  // (#name=, set by syncLinkName above). The empty page says only that there
+  // was a file: the name is whatever a stranger typed, so it is never shown.
+  // Skipped when an #fvh hand-off is already customizing the same element.
   if (fvhName == null && !currentName){
-    var linkName = fromLink("name");
-    if (linkName){
+    if (fromLink("name")){
       var lastSub = doc.querySelector(".empty-sub");
       if (lastSub){
-        // Display-only, and it must stay that way: this string is read
-        // straight from the URL, so it is exactly as stranger-controlled as
-        // fvhName above. No fact is asserted about whether anyone actually
-        // viewed it -- only that the link names it.
-        lastSub.textContent = "This link was shared for “⁨" + linkName + "⁩”.";
+        lastSub.textContent = "This link was shared for a file. The file isn’t in the link, so open your own copy.";
       }
     }
   }
