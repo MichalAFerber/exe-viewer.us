@@ -1,0 +1,13 @@
+# EXE Viewer
+
+> A viewer for Windows programs. Drop an .exe or .dll to see who signed it, whether it changed after signing, what it says about itself, and what it contains. Everything happens in the browser; nothing is uploaded, and the program is never run.
+
+The viewer is one web page with no build step, and it works offline. Files never leave the visitor's device: no uploads, no accounts, no server-side processing. It can't say whether a file is safe.
+
+## Links
+
+- [Open the viewer](https://exe-viewer.us/)
+- [GitHub](https://github.com/MichalAFerber/exe-viewer.us): Source
+- [File Viewer family hub](https://file-viewer.us/): All viewers in the family
+- [Privacy Policy](https://file-viewer.us/privacy.html)
+- [Terms of Use](https://file-viewer.us/terms.html)

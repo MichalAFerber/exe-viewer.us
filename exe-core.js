@@ -1,0 +1,219 @@
+/* exe-core: reads a Windows program (.exe or .dll) without running any of it. No DOM, no
+   libraries, no network. sign-core.js must load first.
+
+   The file is treated as hostile. It is read in slices, never whole; every size, count, and
+   offset it claims is checked or capped; and the work one file can cause is counted, so a
+   file built to loop is given up on.
+
+   EXECORE.open(file)              -> what the program says about itself
+   EXECORE.signature(program, tick) -> who signed it, and whether it changed since */
+(function (root) {
+  "use strict";
+  var C = root.SIGNCORE, need = C.need, view = C.view, read = C.read, clean = C.clean, same = C.same;
+  var MB = 1 << 20;
+  var CAP = { head: 65536, resources: 32 * MB, nodes: 20000, dlls: 500, picture: 4 * MB, side: 1024, signature: 32 * MB, signatures: 10, manifest: MB };
+
+  // A sentence the visitor can read. Any other error gets a general one from the page.
+  function refuse(sentence){ var e = new Error(sentence); e.say = sentence; throw e; }
+
+  var MACHINE = { 0x14c: "32-bit Intel/AMD", 0x8664: "64-bit Intel/AMD", 0xaa64: "64-bit ARM", 0x1c0: "32-bit ARM", 0x1c2: "32-bit ARM", 0x1c4: "32-bit ARM", 0x200: "Itanium" };
+  // Resource types, as [one, many].
+  var KIND = { 1: ["cursor image", "cursor images"], 2: ["bitmap", "bitmaps"], 3: ["icon image", "icon images"], 4: ["menu", "menus"], 5: ["dialog", "dialogs"],
+    6: ["text table", "text tables"], 9: ["shortcut table", "shortcut tables"], 10: ["data block", "data blocks"], 11: ["message table", "message tables"],
+    12: ["cursor", "cursors"], 14: ["icon", "icons"], 16: ["version", "versions"], 24: ["manifest", "manifests"] };
+
+  async function open(blob){
+    var not = "This isn’t a Windows program, or the file was cut short.";
+    if (blob.size < 64) refuse(not);
+    if (blob.size >= 4294967296) refuse("This file is over 4 GB, which is more than this page can read.");
+    var h = await read(blob, 0, Math.min(blob.size, CAP.head)), d = view(h);
+    if (h[0] !== 0x4d || h[1] !== 0x5a) refuse(not);
+    var pe = d.getUint32(60, true);
+    if (pe + 24 > blob.size) refuse(d.getUint16(24, true) < 0x40 ? "This is a DOS program. This page reads only Windows programs." : not);
+    // The header can sit anywhere in the file; read from there if it is past the first slice.
+    var base = 0;
+    if (pe + 8192 > h.length && h.length < blob.size){ base = pe; h = await read(blob, base, Math.min(blob.size - base, CAP.head)); d = view(h); }
+    var at = pe - base, magic = d.getUint16(at, true);
+    if (magic === 0x454e || magic === 0x454c || magic === 0x584c) refuse("This is a 16-bit Windows or OS/2 program. This page reads only 32-bit and 64-bit ones.");
+    if (d.getUint32(at, true) !== 0x4550) refuse(d.getUint16(24, true) < 0x40 && !base ? "This is a DOS program. This page reads only Windows programs." : not);
+    var count = d.getUint16(at + 6, true), optional = at + 24, optSize = d.getUint16(at + 20, true), kind = at + 26 <= h.length ? d.getUint16(optional, true) : 0;
+    if (kind !== 0x10b && kind !== 0x20b) refuse(not);
+    var dirs = optional + (kind === 0x20b ? 112 : 96), first = optional + optSize;
+    if (dirs > h.length || first + count * 40 > h.length || count > 96) refuse("This program’s header is damaged, so this page can’t read it.");
+    var n = Math.min(16, d.getUint32(dirs - 4, true), Math.max(0, first - dirs >> 3)), sections = [], i;
+    for (i = 0; i < count; i++){
+      var s = first + i * 40;
+      sections.push({ size: d.getUint32(s + 8, true), at: d.getUint32(s + 12, true), raw: d.getUint32(s + 16, true), from: d.getUint32(s + 20, true) & ~511 });
+    }
+    function dir(k){ return k < n ? { at: d.getUint32(dirs + k * 8, true), size: d.getUint32(dirs + k * 8 + 4, true) } : { at: 0, size: 0 }; }
+    // An address in the running program -> a place in the file, and how much of the file follows it there.
+    function find(address){
+      var x = sections.find(function (s){ return address >= s.at && address < s.at + Math.max(s.size, s.raw); });
+      if (!x || address - x.at >= x.raw) return null;
+      var from = (x.from >>> 0) + address - x.at;
+      return from < blob.size ? { from: from, left: Math.min(x.raw - (address - x.at), blob.size - from) } : null;
+    }
+    async function load(address, len){
+      var f = find(address);
+      need(f, "an address points outside the file");
+      return read(blob, f.from, Math.min(len, f.left));
+    }
+
+    var out = { blob: blob, size: blob.size, machine: MACHINE[d.getUint16(at + 4, true)] || "", kind: "Windows program", icon: "", info: {}, admin: "", imports: [], contains: [], missing: [],
+      checksum: base + optional + 64, entry: base + dirs + 32, table: n > 4 ? dir(4) : { at: 0, size: 0 } };
+    var sub = d.getUint16(optional + 68, true), wide = kind === 0x20b;
+    if (d.getUint16(at + 22, true) & 0x2000) out.kind = "Windows library";
+    else if (sub === 1) out.kind = "Windows driver";
+    else if (sub === 2) out.kind = "Windows app";
+    else if (sub === 3) out.kind = "Windows command-line app";
+    else if (sub >= 10 && sub <= 13) out.kind = "Startup program (UEFI)";
+
+    // .NET keeps its own note of which PCs it runs on; the header alone says "32-bit" for most.
+    if (dir(14).at){
+      out.dotnet = true;
+      try {
+        var net = view(await load(dir(14).at, 24)), flags = net.getUint32(16, true);
+        // 2 alone means "32-bit only"; with 0x20000 it means "any PC, as a 32-bit program"
+        if (flags & 1 && !wide && (!(flags & 2) || flags & 0x20000)) out.machine = flags & 2 ? "32-bit, on any" : "any";
+      } catch (e){ /* the header's answer stands */ }
+    }
+    if (dir(1).at) try { out.imports = await imports(dir(1).at); } catch (e){ out.missing.push("imports"); }
+    if (dir(2).at) try { await resources(dir(2).at); } catch (e){ out.missing.push("resources"); }
+    return out;
+
+    async function imports(address){
+      var list = await load(address, CAP.dlls * 20), v = view(list), names = [];
+      for (var p = 0; p + 20 <= list.length; p += 20){
+        var a = v.getUint32(p + 12, true);
+        if (!a) break;
+        var u = await load(a, 256), end = u.indexOf(0), name = clean(new TextDecoder("latin1").decode(u.subarray(0, end < 0 ? u.length : end)), 100);
+        if (name && names.indexOf(name) < 0) names.push(name);
+      }
+      return names;
+    }
+
+    // Resources: a tree three levels deep (type, name, language). The depth is fixed here, so
+    // a tree that points back at itself ends, and the node count bounds how wide it can get.
+    async function resources(address){
+      var f = find(address);
+      need(f, "an address points outside the file");
+      var u = await read(blob, f.from, Math.min(f.left, CAP.resources)), v = view(u), byType = new Map(), nodes = 0, i;
+      function walk(p, level, path){
+        if (p + 16 > u.length) return;
+        var total = v.getUint16(p + 12, true) + v.getUint16(p + 14, true);
+        for (var k = 0; k < total && p + 24 + k * 8 <= u.length; k++){
+          need(++nodes < CAP.nodes, "too many resources");
+          var id = v.getUint32(p + 16 + k * 8, true), to = v.getUint32(p + 20 + k * 8, true), here = path.concat(id);
+          if (to >>> 31){ if (level < 2) walk(to & 0x7fffffff, level + 1, here); }
+          else if (level && to + 16 <= u.length){
+            if (!byType.has(here[0])) byType.set(here[0], []);
+            byType.get(here[0]).push({ id: here[1], at: v.getUint32(to, true), size: v.getUint32(to + 4, true) });
+          }
+        }
+      }
+      function data(r, cap){ return r && r.size && r.size <= cap ? load(r.at, r.size).catch(function (){ return null; }) : null; }
+      function group(id){ return byType.get(id) || []; }
+      walk(0, 0, []);
+
+      var other = 0;
+      byType.forEach(function (list, id){ if (KIND[id]) out.contains.push([list.length, KIND[id][list.length === 1 ? 0 : 1]]); else other += list.length; });
+      out.contains.sort(function (a, b){ return b[0] - a[0]; });
+      if (other) out.contains.push([other, "other"]);
+
+      var ver = await data(group(16)[0], MB);
+      if (ver) try { out.info = version(ver); } catch (e){ /* the file then says nothing about itself */ }
+      var man = await data(group(24)[0], CAP.manifest);
+      if (man) out.admin = (/<(?:\w+:)?requestedExecutionLevel\b[^>]*?\blevel\s*=\s*["']([A-Za-z]+)/.exec(new TextDecoder().decode(man)) || [])[1] || "";
+      var set = await data(group(14)[0], 65536), best = null;
+      if (!set || set.length < 20) return;
+      var g = view(set);
+      for (i = 0; i < Math.min(g.getUint16(4, true), 64) && 6 + i * 14 + 14 <= set.length; i++){
+        var e = 6 + i * 14, w = set[e] || 256, bits = g.getUint16(e + 6, true);
+        if (!best || w > best.w || w === best.w && bits > best.bits) best = { w: w, bits: bits, e: e, id: g.getUint16(e + 12, true) };
+      }
+      var img = best && await data(group(3).find(function (r){ return r.id === best.id; }), CAP.picture);
+      if (!img || img.length < 40) return;
+      var pic = C.picture(img), top = view(img);
+      if (pic){ if (pic.w <= CAP.side && pic.h <= CAP.side) out.icon = "data:" + pic.type + ";base64," + C.base64(img); return; }
+      if (top.getUint32(0, true) !== 40 || top.getUint32(4, true) > CAP.side || top.getUint32(8, true) > 2 * CAP.side) return;
+      var ico = new Uint8Array(22 + img.length);                     // a one-picture .ico file around it
+      ico.set([0, 0, 1, 0, 1, 0]); ico.set(set.subarray(best.e, best.e + 8), 6);
+      view(ico).setUint32(14, img.length, true); view(ico).setUint32(18, 22, true); ico.set(img, 22);
+      out.icon = "data:image/x-icon;base64," + C.base64(ico);
+    }
+  }
+
+  // The version block: nested records of [length, value length, type, name, value, records].
+  // Text can be there in several languages; U.S. English is used if present, or else the first.
+  function version(u){
+    var d = view(u), found = {}, english = {}, count = 0;
+    function str(p, end){ var q = p; while (q + 1 < end && (u[q] || u[q + 1])) q += 2; return [new TextDecoder("utf-16le").decode(u.subarray(p, Math.min(q, p + 8192))), q + 2]; }
+    (function record(p, end, depth, into){
+      if (p + 8 > end || ++count > 2000) return end;
+      var len = d.getUint16(p, true), size = d.getUint16(p + 2, true);
+      if (len < 8) return end;
+      end = Math.min(end, p + len);
+      var key = str(p + 6, end), q = key[1] + 3 & ~3;
+      if (depth === 3){ if (size && !(key[0] in into)) into[key[0]] = clean(str(q, end)[0]); return end; }
+      if (depth === 0) q = q + size + 3 & ~3;
+      if (depth === 2) into = /^0409/i.test(key[0]) ? english : found;
+      while (q < end) q = Math.max(q + 4, record(q, end, depth + 1, into) + 3 & ~3);
+      return end;
+    })(0, u.length, 0, {});
+    var pick = {};
+    ["ProductName", "ProductVersion", "FileDescription", "CompanyName", "FileVersion", "LegalCopyright"].forEach(function (k){ pick[k] = english[k] || found[k] || ""; });
+    return pick;
+  }
+
+  // ---------- Signature ----------
+  // The signature sits in a table at the end. It covers every byte of the file except three
+  // places: the checksum, the header entry that says where the table is, and the table.
+  var INDIRECT = "1.3.6.1.4.1.311.2.1.4", NESTED = "1.3.6.1.4.1.311.2.4.1";
+  async function signature(p, tick){
+    var out = { state: "unsigned", signers: [], hashes: [], loose: false }, t = p.table, blob = p.blob;
+    if (!t.at && !t.size) return out;
+    need(t.at >= p.entry + 8 && t.size >= 8 && t.size <= CAP.signature && t.at + t.size <= blob.size, "the signature is cut off");
+    var raw = await read(blob, t.at, t.size), d = view(raw), q = 0, all = [], checks = [];
+    while (q + 8 <= raw.length){
+      var len = d.getUint32(q, true);
+      if (len < 8){ if (loose(raw.subarray(q))) out.loose = true; break; }
+      need(q + len <= raw.length, "the signature is cut off");
+      if (d.getUint16(q + 6, true) === 2){
+        var node = C.tlv(raw, q + 8, q + len);
+        if (loose(raw.subarray(node.end, q + len))) out.loose = true;
+        gather(C.whole(node), 0);
+      }
+      q += len + 7 & ~7;
+    }
+    need(all.length, "the signature is of an unknown kind");
+
+    var kinds = Array.from(new Set(all.map(function (s){ return s.hash; }).filter(Boolean)));
+    var sums = await C.hashRanges(blob, [[0, p.checksum], [p.checksum + 4, p.entry], [p.entry + 8, t.at], [t.at + t.size, blob.size]], kinds, tick);
+    for (var s of all){
+      var who = await C.signer(s.p7, s.p7.signers[0], s.signed);
+      if (!out.signers.some(function (x){ return x.name === who.cert.name && x.issuer === who.cert.issuer; })) out.signers.push({ name: who.cert.name, issuer: who.cert.issuer });
+      if (s.hash) out.hashes.push(s.hash);
+      if (who.ok === false || sums[s.hash] && !same(sums[s.hash], s.sum)) checks.push(false);
+      else checks.push(who.ok && sums[s.hash] ? true : null);
+    }
+    out.state = checks.indexOf(false) >= 0 ? "changed" : checks.indexOf(null) >= 0 ? "unchecked" : "unchanged";
+    return out;
+
+    // A second signature can sit inside the first one, in a part the first doesn't cover.
+    function gather(bytes, depth){
+      need(all.length < CAP.signatures, "too many signatures");
+      var p7 = C.pkcs7(bytes);
+      need(C.oid(p7.content[0]) === INDIRECT && p7.signers.length === 1, "the signature is of an unknown kind");
+      var content = C.kids(p7.content[1])[0], digest = C.kids(C.kids(content)[1]);
+      all.push({ p7: p7, signed: C.body(content), hash: C.HASH[C.oid(C.kids(digest[0])[0])], sum: C.body(digest[1]) });
+      var extra = C.kids(p7.signers[0]).find(function (n){ return n.tag === 0xa1; });
+      if (extra && depth < 3) C.kids(extra).forEach(function (a){
+        var k = C.kids(a);
+        if (C.oid(k[0]) === NESTED) C.kids(k[1]).forEach(function (n){ gather(C.whole(n), depth + 1); });
+      });
+    }
+  }
+  function loose(u){ return u.some(function (b){ return b !== 0; }); }
+
+  root.EXECORE = { open: open, signature: signature };
+})(typeof window !== "undefined" ? window : globalThis);

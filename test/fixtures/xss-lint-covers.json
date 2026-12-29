@@ -1,0 +1,12 @@
+{
+  "_comment": [
+    "DS §15 — this repo's declaration of what the XSS rule covers.",
+    "Product source only: code that runs for a user."
+  ],
+  "covers": [
+    "app.js",
+    "exe-core.js",
+    "sign-core.js"
+  ],
+  "why": "the only product JavaScript that handles a visitor's file; app.js puts what was read on the page"
+}

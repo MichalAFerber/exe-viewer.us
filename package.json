@@ -1,0 +1,17 @@
+{
+  "name": "exe-viewer-us",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Windows program viewer (static, no build step). This package.json exists only for the CI tooling.",
+  "scripts": {
+    "test": "node --test \"test/*.test.*\" && node test/harness.mjs",
+    "lint": "eslint ."
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "eslint": "^10.17.0",
+    "globals": "^17.15.0",
+    "playwright": "^1.66.1"
+  },
+  "type": "module"
+}
